@@ -1,0 +1,611 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("DOL Map+", "DOL+ | @arleay", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 50, max_bars_back = 1500)
+
+const string NY = "America/New_York"
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+
+const string G_POOL = "01. Pools"
+const string G_TIER = "02. Tiers"
+const string G_DISP = "03. Display"
+const string G_STAT = "04. Stats"
+const string G_STY = "05. Style"
+const string G_PAN = "06. Panel"
+
+lvAsia = input.bool(true, "Asia", group = G_POOL, inline = "p1")
+asiaSess = input.session("2000-0000", "", group = G_POOL, inline = "p1", tooltip = "new york time. the high and low become pools when the session ends")
+lvLon = input.bool(true, "London", group = G_POOL, inline = "p2")
+lonSess = input.session("0200-0500", "", group = G_POOL, inline = "p2")
+lvAm = input.bool(true, "NY AM", group = G_POOL, inline = "p3")
+amSess = input.session("0930-1100", "", group = G_POOL, inline = "p3")
+lvPm = input.bool(true, "NY PM", group = G_POOL, inline = "p4")
+pmSess = input.session("1330-1600", "", group = G_POOL, inline = "p4")
+lvPd = input.bool(true, "Previous day", group = G_POOL, inline = "p5")
+lvPw = input.bool(true, "Previous week", group = G_POOL, inline = "p5")
+lvSwing = input.bool(true, "Swing highs / lows", group = G_POOL, tooltip = "a high or low that is the highest or lowest of the swing size on each side. a swing that sits on an equal level is counted as that equal level instead")
+lvEq = input.bool(true, "Equal highs / lows", group = G_POOL)
+eqMin = input.int(2, "Equal touches", minval = 2, maxval = 5, group = G_POOL)
+eqTol = input.float(0.1, "Equal tolerance (x ATR)", minval = 0.0, maxval = 1.0, step = 0.05, group = G_POOL, tooltip = "how far two swings can sit apart and still count as equal. never below 2 ticks")
+perfTicks = input.int(1, "Perfect equal (ticks)", minval = 0, maxval = 10, group = G_POOL, tooltip = "equal levels no further apart than this are perfect equals")
+swingMin = input.int(5, "Swing size (min)", minval = 1, maxval = 30, group = G_POOL, tooltip = "a swing has to be the highest or lowest of this many minutes on each side")
+lookMin = input.int(240, "Swing lookback (min)", minval = 30, maxval = 1440, group = G_POOL, tooltip = "swings older than this are not used to find equal levels")
+dataSet = input.string("08:30", "Data candle", options = ["Off", "08:30", "08:30 + 10:00", "08:30 + 10:00 + 14:00"], group = G_POOL, tooltip = "new york time. the high and low of a news-time candle with a giant range")
+dataAtr = input.float(2.5, "Data candle range (x ATR)", minval = 1.0, step = 0.5, group = G_POOL)
+poolLife = input.int(24, "Swing / data pool life (hours)", minval = 1, maxval = 168, group = G_POOL, tooltip = "older swing, equal and data pools are dropped")
+maxPools = input.int(60, "Max tracked pools", minval = 20, maxval = 200, group = G_POOL, tooltip = "past this the oldest swing pool is dropped. chart drawing limits never change this")
+
+tSess = input.int(2, "Session", minval = 1, maxval = 5, group = G_TIER, inline = "t1")
+tPd = input.int(3, "Prev day", minval = 1, maxval = 5, group = G_TIER, inline = "t1")
+tPw = input.int(3, "Prev week", minval = 1, maxval = 5, group = G_TIER, inline = "t2")
+tSwing = input.int(1, "Swing", minval = 1, maxval = 5, group = G_TIER, inline = "t2")
+tEqRel = input.int(3, "Equal", minval = 1, maxval = 5, group = G_TIER, inline = "t3")
+tEqPerf = input.int(4, "Perfect equal", minval = 1, maxval = 5, group = G_TIER, inline = "t3")
+tEqFar = input.int(5, "Perfect, 3+ candles apart", minval = 1, maxval = 5, group = G_TIER, inline = "t4")
+tData = input.int(5, "Data candle", minval = 1, maxval = 5, group = G_TIER, inline = "t4", tooltip = "tier points 1 to 5, shown as C, B-, B, A, S. these are guesses to test with the stats table, not facts")
+stackOn = input.bool(true, "Stacked pools add a tier", group = G_TIER, tooltip = "a pool with another pool on the same side within the tolerance below counts one tier higher (max S)")
+stackTol = input.float(0.1, "Stack tolerance (x ATR)", minval = 0.0, maxval = 1.0, step = 0.05, group = G_TIER)
+fuelTier = input.int(3, "Fuel tier", minval = 1, maxval = 5, group = G_TIER, tooltip = "a pool at or above this tier counts as fuel for the readout")
+reachAtr = input.float(6.0, "Fuel reach (x ATR)", minval = 1.0, step = 1.0, group = G_TIER, tooltip = "pools further than this from price are ignored by the fuel readout")
+wDist = input.float(2.0, "Distance weight", minval = 0.0, step = 0.5, group = G_TIER, tooltip = "ranking score is tier x 10 minus this times the distance in atr. higher prefers nearer pools")
+
+showTier = input.string("All", "Show tiers", options = ["All", "B- and up", "B and up", "A and up", "S only"], group = G_DISP, tooltip = "display filter only. pools below this tier are not drawn, not listed in the panel and leave no ended mark. they are still tracked and measured. the tier used is the one shown on the label, after stacking")
+topN = input.int(3, "Pools shown per side", minval = 1, maxval = 8, group = G_DISP, tooltip = "display cap only. every pool is still tracked and measured")
+deleteMitigated = input.bool(false, "Delete mitigated levels", group = G_DISP, tooltip = "hide the dashed lines and tags left by swept or run levels")
+endN = input.int(6, "Ended pools kept", minval = 0, maxval = 30, group = G_DISP, tooltip = "dashed line and tag for pools that were swept or run. display cap only")
+tfLimit = input.timeframe("15", "Hide above timeframe", group = G_DISP, tooltip = "nothing is tracked or drawn on charts above this")
+lookback = input.string("1 Week", "Lookback", options = ["1 Day", "1 Week", "1 Month", "Max"], group = G_DISP, tooltip = "ended-pool marks older than this are not created")
+showLabels = input.bool(true, "Labels", group = G_DISP, inline = "t1")
+showPrices = input.bool(false, "Prices", group = G_DISP, inline = "t1")
+labelSize = input.string("Tiny", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_DISP)
+extBars = input.int(10, "Line extension (bars)", minval = 2, maxval = 100, group = G_DISP)
+
+statsOn = input.bool(true, "Measure pools", group = G_STAT, tooltip = "tracks every new pool and a shifted control level next to it, and records whether price reaches it and what happens after. off turns the measuring and the table off")
+statsView = input.string("By kind", "Stats view", options = ["By kind", "By tier"], group = G_STAT)
+hMin = input.int(120, "Reach horizon (min)", minval = 10, maxval = 720, group = G_STAT, tooltip = "a pool counts as reached if price touches it within this long of its birth")
+wMin = input.int(30, "Reaction window (min)", minval = 5, maxval = 240, group = G_STAT, tooltip = "after a touch, price has this long to move one reaction distance away (reaction) or through (run)")
+rxAtr = input.float(1.0, "Reaction distance (x ATR)", minval = 0.25, step = 0.25, group = G_STAT)
+minDistAtr = input.float(0.5, "Min distance at birth (x ATR)", minval = 0.0, step = 0.25, group = G_STAT, tooltip = "pools closer than this to price when they form are not measured, because they are touched at once")
+ctrlOff = input.float(0.5, "Control offset (x ATR)", minval = 0.1, step = 0.1, group = G_STAT, tooltip = "every measured pool gets a control level this far further away or closer, alternating. same age, same rules, no structure")
+minN = input.int(30, "Min events (grey below)", minval = 1, maxval = 500, group = G_STAT, tooltip = "cells with fewer events than this are shown grey")
+maxTrk = input.int(600, "Max measured at once", minval = 100, maxval = 2000, group = G_STAT)
+
+fgCol = input.color(#000000, "Lines and text", group = G_STY)
+
+showTable = input.bool(false, "Panel", group = G_PAN, inline = "p")
+tableSpot = input.string("Top Right", "", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = G_PAN, inline = "p")
+compact = input.bool(true, "Compact panel", group = G_PAN, tooltip = "off adds the live pool count and the swept / run counts. the stats rows are controlled by the setting below")
+showStatsTbl = input.bool(true, "Stats rows in the panel", group = G_PAN, tooltip = "one row per kind or tier under the panel: reach and reaction against the control level, with n")
+panelSize = input.string("Small", "Panel text size", options = ["Tiny", "Small", "Normal"], group = G_PAN)
+
+type Pool
+    int id
+    string nm
+    int kind
+    int grp
+    float p
+    bool isHigh
+    int t1
+    int bi
+    int apart
+    int touches = 1
+    int tier = 1
+    bool perfect = false
+
+type Trk
+    float p
+    bool isHigh
+    int kind
+    int tier
+    bool ctrl
+    int t0
+    int bi0
+    int ss = 0
+    int tT
+    int tb
+    float atrT
+
+var array<Pool> pools = array.new<Pool>()
+var array<Trk> trks = array.new<Trk>()
+var array<int> st = array.new<int>(110, 0)
+var array<int> ctr = array.new<int>(2, 0)
+var array<int> evn = array.new<int>(2, 0)
+var array<string> msg = array.new<string>(1, "none yet")
+var array<line> eLn = array.new<line>()
+var array<label> eLb = array.new<label>()
+var array<line> dLn = array.new<line>()
+var array<label> dLb = array.new<label>()
+var array<int> shB = array.new<int>()
+var array<float> shP = array.new<float>()
+var array<int> slB = array.new<int>()
+var array<float> slP = array.new<float>()
+
+int chartSecs = int(timeframe.in_seconds())
+int chartMs = chartSecs * 1000
+bool active = chartSecs <= timeframe.in_seconds(tfLimit)
+lookMs = switch lookback
+    "1 Day" => 86400000
+    "1 Week" => 604800000
+    "1 Month" => 2592000000
+    => 0
+bool inLook = lookMs == 0 or time >= timenow - lookMs
+int lookBars = int(math.min(1000, math.max(30, math.round(lookMin * 60.0 / chartSecs))))
+int swN = int(math.max(1, math.min(20, math.round(swingMin * 60.0 / chartSecs))))
+float atr = ta.atr(14)
+int minShow = switch showTier
+    "B- and up" => 2
+    "B and up" => 3
+    "A and up" => 4
+    "S only" => 5
+    => 1
+float tick = syminfo.mintick
+int nyMin = hour(time, NY) * 60 + minute(time, NY)
+color cellBg = color.new(#8D949F, 82)
+color dimTxt = color.new(fgCol, 60)
+
+[pdH, pdL, pdT] = request.security(syminfo.tickerid, "D", [high[1], low[1], time[1]], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+[pwH, pwL, pwT] = request.security(syminfo.tickerid, "W", [high[1], low[1], time[1]], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+bool nwD = pdT != pdT[1]
+bool nwW = pwT != pwT[1]
+
+float ph = ta.pivothigh(high, swN, swN)
+float pl = ta.pivotlow(low, swN, swN)
+
+f_size(string s) =>
+    switch s
+        "Tiny" => size.tiny
+        "Small" => size.small
+        "Normal" => size.normal
+        "Large" => size.large
+        "Huge" => size.huge
+        => size.small
+
+f_pos(string s) =>
+    switch s
+        "Top Right" => position.top_right
+        "Bottom Right" => position.bottom_right
+        "Top Left" => position.top_left
+        "Bottom Left" => position.bottom_left
+        => position.top_right
+
+f_p(float p) => str.tostring(p, format.mintick)
+
+f_tierTxt(int t) => t >= 5 ? "S" : t == 4 ? "A" : t == 3 ? "B" : t == 2 ? "B-" : "C"
+
+f_tierOf(int kind, bool perfect, int apart) =>
+    kind == 0 ? tSess : kind == 1 ? tPd : kind == 2 ? tPw : kind == 3 ? tSwing : kind == 4 ? (perfect ? (apart > 3 ? tEqFar : tEqPerf) : tEqRel) : tData
+
+f_pct(int a, int b) => b > 0 ? str.tostring(100.0 * a / b, "#") + "%" : "-"
+
+f_s(int g, int c, int m) => array.get(st, (g * 2 + c) * 5 + m)
+
+f_sess(string ses) =>
+    var float sH = na
+    var float sL = na
+    var int sHt = na
+    var int sLt = na
+    var bool was = false
+    bool inS = not na(time(timeframe.period, ses, NY))
+    bool started = inS and not was
+    bool ended = not inS and was
+    if started
+        sH := high
+        sL := low
+        sHt := time
+        sLt := time
+    else if inS
+        if high > sH
+            sH := high
+            sHt := time
+        if low < sL
+            sL := low
+            sLt := time
+    was := inS
+    [started, ended, sH, sHt, sL, sLt]
+
+[asiaOn, asiaOff, asH, asHt, asL, asLt] = f_sess(asiaSess)
+[lonOn, lonOff, loH, loHt, loL, loLt] = f_sess(lonSess)
+[amOn, amOff, amH, amHt, amL, amLt] = f_sess(amSess)
+[pmOn, pmOff, pmH, pmHt, pmL, pmLt] = f_sess(pmSess)
+
+f_stat(Trk k, int m) =>
+    int g2 = 6 + k.tier - 1
+    int c = k.ctrl ? 1 : 0
+    int i1 = (k.kind * 2 + c) * 5 + m
+    int i2 = (g2 * 2 + c) * 5 + m
+    array.set(st, i1, array.get(st, i1) + 1)
+    array.set(st, i2, array.get(st, i2) + 1)
+    m
+
+f_track(Pool o) =>
+    int made = 0
+    if statsOn and not na(atr)
+        bool ahead = o.isHigh ? o.p > close : o.p < close
+        if ahead and math.abs(o.p - close) >= minDistAtr * atr
+            array.push(trks, Trk.new(p = o.p, isHigh = o.isHigh, kind = o.kind, tier = o.tier, ctrl = false, t0 = time, bi0 = bar_index))
+            int c = array.get(ctr, 0)
+            array.set(ctr, 0, c + 1)
+            float away = c % 2 == 0 ? 1.0 : -1.0
+            float cp = o.isHigh ? o.p + away * ctrlOff * atr : o.p - away * ctrlOff * atr
+            bool okc = o.isHigh ? cp > close : cp < close
+            if okc
+                array.push(trks, Trk.new(p = cp, isHigh = o.isHigh, kind = o.kind, tier = o.tier, ctrl = true, t0 = time, bi0 = bar_index))
+            made := 1
+            while array.size(trks) > maxTrk
+                array.shift(trks)
+    made
+
+f_dropOld() =>
+    int idx = -1
+    for i = 0 to array.size(pools) - 1
+        Pool q = array.get(pools, i)
+        if q.kind == 3 and idx < 0
+            idx := i
+    if idx < 0
+        idx := 0
+    array.remove(pools, idx)
+    idx
+
+f_pool(string nm, int kind, int grp, float p, bool hi, int t1, int apart, bool perfect) =>
+    Pool o = na
+    bool beyond = hi ? close > p : close < p
+    if not beyond
+        int pid = array.get(ctr, 1) + 1
+        array.set(ctr, 1, pid)
+        o := Pool.new(id = pid, nm = nm, kind = kind, grp = grp, p = p, isHigh = hi, t1 = t1, bi = bar_index, apart = apart, perfect = perfect)
+        o.tier := f_tierOf(kind, perfect, apart)
+        array.push(pools, o)
+        f_track(o)
+        if array.size(pools) > maxPools
+            f_dropOld()
+    o
+
+f_dropGrp(int grp) =>
+    int i = array.size(pools) - 1
+    while i >= 0
+        Pool q = array.get(pools, i)
+        if q.grp == grp
+            array.remove(pools, i)
+        i -= 1
+    i
+
+f_eq(bool hi) =>
+    bool inEq = false
+    int n = hi ? array.size(shB) : array.size(slB)
+    if lvEq and n >= eqMin and not na(atr)
+        float tolPx = math.max(eqTol * atr, tick * 2)
+        float pn = hi ? array.get(shP, n - 1) : array.get(slP, n - 1)
+        int first = hi ? array.get(shB, n - 1) : array.get(slB, n - 1)
+        int lastB = first
+        float ex = pn
+        float oth = pn
+        int c = 1
+        int offset = 0
+        float tradedExtreme = hi ? high : low
+        for k = n - 2 to 0
+            float pk = hi ? array.get(shP, k) : array.get(slP, k)
+            int bk = hi ? array.get(shB, k) : array.get(slB, k)
+            if math.abs(pk - pn) <= tolPx and bar_index - bk <= lookBars
+                while offset < bar_index - bk
+                    offset += 1
+                    tradedExtreme := hi ? math.max(tradedExtreme, high[offset]) : math.min(tradedExtreme, low[offset])
+                float candidateExtreme = hi ? math.max(ex, pk) : math.min(ex, pk)
+                if hi ? tradedExtreme <= candidateExtreme : tradedExtreme >= candidateExtreme
+                    c += 1
+                    ex := candidateExtreme
+                    oth := hi ? math.min(oth, pk) : math.max(oth, pk)
+                    first := bk
+        bool side = hi ? ex > close : ex < close
+        if c >= eqMin and side
+            inEq := true
+            bool perfect = math.abs(ex - oth) <= perfTicks * tick
+            int apart = lastB - first
+            Pool found = na
+            for q in pools
+                if q.kind == 4 and q.isHigh == hi and math.abs(q.p - ex) <= tolPx and (hi ? high <= q.p : low >= q.p)
+                    found := q
+            string nm = (hi ? "eq high x" : "eq low x") + str.tostring(c)
+            if na(found)
+                Pool np = f_pool(nm, 4, 7, ex, hi, time[bar_index - first], apart, perfect)
+                if not na(np)
+                    np.touches := c
+            else
+                found.p := ex
+                found.touches := c
+                found.perfect := perfect
+                found.apart := apart
+                found.nm := nm
+                found.tier := f_tierOf(4, perfect, apart)
+            int i = array.size(pools) - 1
+            while i >= 0
+                Pool w = array.get(pools, i)
+                if w.kind == 3 and w.isHigh == hi and math.abs(w.p - ex) <= tolPx
+                    array.remove(pools, i)
+                i -= 1
+    inEq
+
+f_eff(Pool o) =>
+    int t = o.tier
+    if stackOn and not na(atr)
+        bool stk = false
+        for q in pools
+            if q.id != o.id and q.isHigh == o.isHigh and math.abs(q.p - o.p) <= stackTol * atr
+                stk := true
+        t := stk ? math.min(5, t + 1) : t
+    t
+
+f_endMark(Pool o, int endType) =>
+    if not deleteMitigated and inLook and endN > 0 and f_eff(o) >= minShow
+        string how = endType == 1 ? "swept, closed back inside" : "run, closed beyond"
+        array.push(eLn, line.new(x1 = o.t1, y1 = o.p, x2 = time, y2 = o.p, xloc = xloc.bar_time, color = color.new(fgCol, 40), style = line.style_dashed, width = 1))
+        array.push(eLb, label.new(x = time, y = o.p, text = showLabels ? (endType == 1 ? "$$$ " : "run ") + o.nm : "", xloc = xloc.bar_time, yloc = yloc.price, color = color.new(fgCol, 100), style = label.style_label_left, textcolor = fgCol, size = f_size(labelSize), tooltip = o.nm + " (" + f_tierTxt(o.tier) + ") " + how, text_font_family = font.family_monospace))
+        while array.size(eLn) > endN
+            line.delete(array.shift(eLn))
+            label.delete(array.shift(eLb))
+    endType
+
+f_trkUpdate() =>
+    int i = array.size(trks) - 1
+    while i >= 0
+        Trk k = array.get(trks, i)
+        bool rm = false
+        if bar_index > k.bi0
+            if k.ss == 0
+                bool hit = k.isHigh ? high >= k.p : low <= k.p
+                if hit
+                    k.ss := 1
+                    k.tT := time
+                    k.tb := bar_index
+                    k.atrT := nz(atr, tick)
+                    f_stat(k, 0)
+                    f_stat(k, 1)
+                    float rx0 = rxAtr * k.atrT
+                    bool run0 = k.isHigh ? high >= k.p + rx0 : low <= k.p - rx0
+                    if run0
+                        f_stat(k, 3)
+                        rm := true
+                else if time - k.t0 > hMin * 60000
+                    f_stat(k, 0)
+                    rm := true
+            else if bar_index > k.tb
+                float rx = rxAtr * k.atrT
+                bool runH = k.isHigh ? high >= k.p + rx : low <= k.p - rx
+                bool rxH = k.isHigh ? low <= k.p - rx : high >= k.p + rx
+                if runH and rxH
+                    f_stat(k, 4)
+                    rm := true
+                else if runH
+                    f_stat(k, 3)
+                    rm := true
+                else if rxH
+                    f_stat(k, 2)
+                    rm := true
+                else if time - k.tT > wMin * 60000
+                    f_stat(k, 4)
+                    rm := true
+        if rm
+            array.remove(trks, i)
+        i -= 1
+    i
+
+f_pick(bool above) =>
+    array<int> out = array.new<int>()
+    array<int> ix = array.new<int>()
+    array<float> sc = array.new<float>()
+    if not na(atr) and atr > 0 and array.size(pools) > 0
+        for i = 0 to array.size(pools) - 1
+            Pool o = array.get(pools, i)
+            if o.isHigh == above
+                int eff = f_eff(o)
+                if eff >= minShow
+                    array.push(ix, i)
+                    array.push(sc, eff * 10.0 - wDist * math.abs(o.p - close) / atr)
+    int tn = math.min(topN, array.size(ix))
+    if tn > 0
+        for r = 1 to tn
+            float mx = array.max(sc)
+            int at = array.indexof(sc, mx)
+            array.push(out, array.get(ix, at))
+            array.set(sc, at, -1000000000.0)
+    out
+
+f_drawPool(Pool o, int rank) =>
+    int et = f_eff(o)
+    int x2 = time + chartMs * extBars
+    array.push(dLn, line.new(x1 = o.t1, y1 = o.p, x2 = x2, y2 = o.p, xloc = xloc.bar_time, color = color.new(fgCol, et >= 4 ? 0 : et == 3 ? 25 : 50), style = line.style_solid, width = et >= 4 ? 2 : 1))
+    string txt = str.tostring(rank) + " " + o.nm + " (" + f_tierTxt(et) + ")" + (showPrices ? " " + f_p(o.p) : "")
+    string tip = o.nm + " · tier " + f_tierTxt(et) + (et > o.tier ? " (stacked from " + f_tierTxt(o.tier) + ")" : "") + " · " + f_p(o.p) + " · " + str.tostring(math.abs(o.p - close), "#.##") + " pts away\nthis is a ranking by tier and distance. it is not a probability. " + CR
+    array.push(dLb, label.new(x = x2, y = o.p, text = showLabels ? txt : "", xloc = xloc.bar_time, yloc = yloc.price, color = color.new(fgCol, 100), style = label.style_label_left, textcolor = fgCol, size = f_size(labelSize), tooltip = tip, text_font_family = font.family_monospace))
+    rank
+
+f_spacePoolLabels(float visibleLow, float visibleHigh) =>
+    array<float> prices = array.new_float()
+    for tag in dLb
+        array.push(prices, label.get_y(tag))
+    float span = math.max(visibleHigh, array.max(prices)) - math.min(visibleLow, array.min(prices))
+    float spacingPct = switch labelSize
+        "Tiny" => 0.02
+        "Small" => 0.025
+        "Normal" => 0.03
+        "Large" => 0.04
+        => 0.05
+    float spacing = math.max(2 * tick, span * spacingPct)
+    float previous = na
+    array<int> sorted = array.sort_indices(prices, order.ascending)
+    for idx in sorted
+        label tag = array.get(dLb, idx)
+        float price = array.get(prices, idx)
+        float textPrice = na(previous) ? price : math.max(price, previous + spacing)
+        if textPrice > price
+            int anchor = label.get_x(tag)
+            int textX = anchor + chartMs * 3
+            label.set_xy(tag, textX, textPrice)
+            array.push(dLn, line.new(x1 = anchor, y1 = price, x2 = textX, y2 = textPrice, xloc = xloc.bar_time, color = color.new(fgCol, 45), style = line.style_dotted))
+        previous := textPrice
+    previous
+
+f_near(array<int> ix) =>
+    string t = "-"
+    if array.size(ix) > 0 and not na(atr)
+        Pool o = array.get(pools, array.get(ix, 0))
+        t := o.nm + " (" + f_tierTxt(f_eff(o)) + ") · " + str.tostring(math.abs(o.p - close), "#.#") + " pts · " + str.tostring(math.abs(o.p - close) / atr, "#.#") + " atr"
+    t
+
+var table tb = table.new(f_pos(tableSpot), 2, 16, border_width = 0)
+
+if barstate.isconfirmed and active
+    if timeframe.isintraday
+        if asiaOn
+            f_dropGrp(0)
+        if lonOn
+            f_dropGrp(1)
+        if amOn
+            f_dropGrp(2)
+        if pmOn
+            f_dropGrp(3)
+        if asiaOff and lvAsia and not na(asH)
+            f_pool("asia high", 0, 0, asH, true, asHt, 0, false)
+            f_pool("asia low", 0, 0, asL, false, asLt, 0, false)
+        if lonOff and lvLon and not na(loH)
+            f_pool("london high", 0, 1, loH, true, loHt, 0, false)
+            f_pool("london low", 0, 1, loL, false, loLt, 0, false)
+        if amOff and lvAm and not na(amH)
+            f_pool("ny am high", 0, 2, amH, true, amHt, 0, false)
+            f_pool("ny am low", 0, 2, amL, false, amLt, 0, false)
+        if pmOff and lvPm and not na(pmH)
+            f_pool("ny pm high", 0, 3, pmH, true, pmHt, 0, false)
+            f_pool("ny pm low", 0, 3, pmL, false, pmLt, 0, false)
+    if nwD and lvPd and not na(pdH)
+        f_dropGrp(4)
+        f_pool("pd high", 1, 4, pdH, true, pdT, 0, false)
+        f_pool("pd low", 1, 4, pdL, false, pdT, 0, false)
+    if nwW and lvPw and not na(pwH)
+        f_dropGrp(5)
+        f_pool("pw high", 2, 5, pwH, true, pwT, 0, false)
+        f_pool("pw low", 2, 5, pwL, false, pwT, 0, false)
+
+    if not na(ph)
+        array.push(shB, bar_index - swN)
+        array.push(shP, ph)
+        if array.size(shB) > 30
+            array.shift(shB)
+            array.shift(shP)
+        bool inEqH = f_eq(true)
+        if lvSwing and not inEqH
+            f_pool("swing high", 3, 6, ph, true, time[swN], 0, false)
+    if not na(pl)
+        array.push(slB, bar_index - swN)
+        array.push(slP, pl)
+        if array.size(slB) > 30
+            array.shift(slB)
+            array.shift(slP)
+        bool inEqL = f_eq(false)
+        if lvSwing and not inEqL
+            f_pool("swing low", 3, 6, pl, false, time[swN], 0, false)
+
+    bool dataBar = dataSet != "Off" and (nyMin == 510 or (dataSet != "08:30" and nyMin == 600) or (dataSet == "08:30 + 10:00 + 14:00" and nyMin == 840))
+    if dataBar and not na(atr) and high - low >= dataAtr * atr
+        f_pool("data high", 5, 8, high, true, time, 0, false)
+        f_pool("data low", 5, 8, low, false, time, 0, false)
+
+    int pi = array.size(pools) - 1
+    while pi >= 0
+        Pool o = array.get(pools, pi)
+        bool gone = false
+        if bar_index > o.bi and (o.isHigh ? high > o.p : low < o.p)
+            bool sweep = o.isHigh ? close < o.p : close > o.p
+            if o.kind != 4
+                f_endMark(o, sweep ? 1 : 2)
+            array.set(evn, sweep ? 0 : 1, array.get(evn, sweep ? 0 : 1) + 1)
+            array.set(msg, 0, o.nm + (sweep ? " swept " : " run ") + str.format_time(time, "HH:mm", NY))
+            gone := true
+        else if o.kind >= 3 and time - o.t1 > poolLife * 3600000
+            gone := true
+        if gone
+            array.remove(pools, pi)
+        pi -= 1
+
+    f_trkUpdate()
+
+var float visibleLow = na
+var float visibleHigh = na
+if time >= chart.left_visible_bar_time and time <= chart.right_visible_bar_time
+    visibleLow := na(visibleLow) ? low : math.min(visibleLow, low)
+    visibleHigh := na(visibleHigh) ? high : math.max(visibleHigh, high)
+
+if barstate.islast and active
+    while array.size(dLn) > 0
+        line.delete(array.shift(dLn))
+    while array.size(dLb) > 0
+        label.delete(array.shift(dLb))
+    array<int> upIx = f_pick(true)
+    array<int> dnIx = f_pick(false)
+    if array.size(upIx) > 0
+        for r = 0 to array.size(upIx) - 1
+            f_drawPool(array.get(pools, array.get(upIx, r)), r + 1)
+    if array.size(dnIx) > 0
+        for r = 0 to array.size(dnIx) - 1
+            f_drawPool(array.get(pools, array.get(dnIx, r)), r + 1)
+    if showLabels and array.size(dLb) > 1
+        f_spacePoolLabels(nz(visibleLow, low), nz(visibleHigh, high))
+    bool fUp = false
+    bool fDn = false
+    if not na(atr)
+        for o in pools
+            if f_eff(o) >= fuelTier and math.abs(o.p - close) <= reachAtr * atr
+                if o.isHigh
+                    fUp := true
+                else
+                    fDn := true
+    string fuelTxt = fUp and fDn ? "Both sides" : fUp ? "Up" : fDn ? "Down" : "None"
+    if showTable
+        table.cell(tb, 0, 0, "DOL Map+" + MARK, text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tb, 1, 0, "", text_size = f_size(panelSize))
+        table.cell(tb, 0, 1, "Fuel", text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, bgcolor = cellBg, tooltip = "pools at or above the fuel tier within reach on each side. both sides means liquidity both ways, so no clear draw", text_font_family = font.family_monospace)
+        table.cell(tb, 1, 1, fuelTxt, text_color = fgCol, text_size = f_size(panelSize), bgcolor = cellBg, text_font_family = font.family_monospace)
+        table.cell(tb, 0, 2, "Above", text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, bgcolor = cellBg, text_font_family = font.family_monospace)
+        table.cell(tb, 1, 2, f_near(upIx), text_color = fgCol, text_size = f_size(panelSize), bgcolor = cellBg, text_font_family = font.family_monospace)
+        table.cell(tb, 0, 3, "Below", text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, bgcolor = cellBg, text_font_family = font.family_monospace)
+        table.cell(tb, 1, 3, f_near(dnIx), text_color = fgCol, text_size = f_size(panelSize), bgcolor = cellBg, text_font_family = font.family_monospace)
+        table.cell(tb, 0, 4, "Last event", text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, bgcolor = cellBg, text_font_family = font.family_monospace)
+        table.cell(tb, 1, 4, array.get(msg, 0), text_color = fgCol, text_size = f_size(panelSize), bgcolor = cellBg, text_font_family = font.family_monospace)
+        int r = 5
+        if not compact
+            table.cell(tb, 0, r, "Live pools", text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, bgcolor = cellBg, text_font_family = font.family_monospace)
+            table.cell(tb, 1, r, str.tostring(array.size(pools)) + " · measuring " + str.tostring(array.size(trks)), text_color = fgCol, text_size = f_size(panelSize), bgcolor = cellBg, text_font_family = font.family_monospace)
+            r += 1
+            table.cell(tb, 0, r, "Ended", text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, bgcolor = cellBg, text_font_family = font.family_monospace)
+            table.cell(tb, 1, r, "swept " + str.tostring(array.get(evn, 0)) + " · run " + str.tostring(array.get(evn, 1)), text_color = fgCol, text_size = f_size(panelSize), bgcolor = cellBg, text_font_family = font.family_monospace)
+            r += 1
+        if showStatsTbl and statsOn
+            bool byKind = statsView == "By kind"
+            int rowsN = byKind ? 6 : 5
+            array<string> kn = array.from("Session", "Prev day", "Prev week", "Swing", "Equal", "Data")
+            table.cell(tb, 0, r, "Stats", text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, tooltip = "reach: price touched the pool within " + str.tostring(hMin) + " min of its birth. react: after a touch, price moved " + str.tostring(rxAtr) + " atr back before it moved " + str.tostring(rxAtr) + " atr through, within " + str.tostring(wMin) + " min. v ctrl: the same test on a level " + str.tostring(ctrlOff) + " atr off the pool. n: events behind reach / react. grey: fewer than " + str.tostring(minN) + " events. a touch and a run on one candle counts as touch only, a reaction and a run on one candle is left out. this chart's history only, not proof", text_font_family = font.family_monospace)
+            table.cell(tb, 1, r, "real v control", text_color = dimTxt, text_size = f_size(panelSize), text_font_family = font.family_monospace)
+            r += 1
+            for k = 0 to rowsN - 1
+                int g = byKind ? k : 6 + (5 - k) - 1
+                string gname = byKind ? array.get(kn, k) : f_tierTxt(5 - k) + " tier"
+                int rN = f_s(g, 0, 0)
+                int rT = f_s(g, 0, 1)
+                int xN = f_s(g, 1, 0)
+                int xT = f_s(g, 1, 1)
+                int rRx = f_s(g, 0, 2)
+                int rRn = f_s(g, 0, 3)
+                int cRx = f_s(g, 1, 2)
+                int cRn = f_s(g, 1, 3)
+                string txt = "reach " + f_pct(rT, rN) + " v " + f_pct(xT, xN) + " · react " + f_pct(rRx, rRx + rRn) + " v " + f_pct(cRx, cRx + cRn) + " · n " + str.tostring(rN) + "/" + str.tostring(rRx + rRn)
+                color cc = rN >= minN and rRx + rRn >= minN ? fgCol : dimTxt
+                table.cell(tb, 0, r, gname, text_color = fgCol, text_size = f_size(panelSize), text_halign = text.align_left, bgcolor = cellBg, text_font_family = font.family_monospace)
+                table.cell(tb, 1, r, txt, text_color = cc, text_size = f_size(panelSize), bgcolor = cellBg, text_font_family = font.family_monospace)
+                r += 1
+        table.cell(tb, 0, r, "free · " + HANDLE + " on X", text_color = color.new(fgCol, 40), text_size = size.tiny, text_halign = text.align_left, tooltip = CR, text_font_family = font.family_monospace)
+        table.cell(tb, 1, r, "", text_size = size.tiny)
+        r += 1
+        while r < 16
+            table.cell(tb, 0, r, "", text_size = size.tiny)
+            table.cell(tb, 1, r, "", text_size = size.tiny)
+            r += 1

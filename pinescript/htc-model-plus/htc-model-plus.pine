@@ -1,0 +1,687 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+indicator("HTC Model+", "HTC+", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 10, max_bars_back = 500)
+
+const string NY = "America/New_York"
+const int DAY = 86400000
+
+biasMode = input.string("Structure", "Bias", options = ["Structure", "Long", "Short"], group = "Setup", tooltip = "structure follows the swings of the structure timeframe and skips ranges. long and short are manual")
+structTf = input.string("240", "Structure timeframe", options = ["60", "240", "D"], group = "Setup", tooltip = "the trend is read from the last two swing highs and lows of this timeframe. the chart must be below it")
+structN = input.int(2, "Structure swing bars", minval = 1, maxval = 5, group = "Setup")
+keyTf = input.string("60", "Level timeframe", options = ["15", "60", "240"], group = "Setup", tooltip = "swing highs and lows of this timeframe are the levels expected to hold and the draws. the chart must not be above it")
+keyN = input.int(2, "Level swing bars", minval = 1, maxval = 5, group = "Setup")
+use4h = input.bool(true, "4H swing levels", group = "Setup", tooltip = "adds 4h swing highs and lows as levels when the level timeframe is lower")
+levelDays = input.int(5, "Level age (days)", minval = 1, maxval = 30, group = "Setup", tooltip = "swing and session levels older than this are dropped")
+approachAtr = input.float(1.5, "Approach (ATR)", minval = 0.1, step = 0.1, group = "Setup", tooltip = "price has to trade within this many ATR of the level without closing through it")
+wickPct = input.int(30, "Rejection wick %", minval = 10, maxval = 90, group = "Setup", tooltip = "share of the bar range that is wick on the side of the level")
+consBars = input.int(3, "Consolidation bars", minval = 2, maxval = 10, group = "Setup", tooltip = "this many bars in a row near the level, all closing short of it, count as a reaction too")
+dispAtr = input.float(0.6, "Displacement body (ATR)", minval = 0.2, step = 0.1, group = "Setup", tooltip = "minimum body of the displacement candle and of the entry candle")
+brkBars = input.int(2, "Close beyond last bars", minval = 1, maxval = 10, group = "Setup", tooltip = "displacement and entry candles have to close beyond the extreme of this many bars")
+retestPct = input.int(65, "Retest depth %", minval = 50, maxval = 100, group = "Setup", tooltip = "how much of the displacement leg price has to retrace before the entry candle counts")
+flipWin = input.int(12, "Entry window (bars)", minval = 1, maxval = 50, group = "Setup", tooltip = "bars after a retest in which the entry candle has to print")
+flipRatio = input.float(0.8, "Entry body vs retrace", minval = 0.1, step = 0.1, group = "Setup", tooltip = "the entry candle body has to be at least this multiple of the average retrace candle")
+useVol = input.bool(false, "Entry volume above retrace", group = "Setup", tooltip = "the entry candle needs at least the average volume of the retrace")
+seqBars = input.int(100, "Sequence expiry (bars)", minval = 10, maxval = 500, group = "Setup", tooltip = "a setup is dropped this many bars after the first reaction")
+premGate = input.bool(true, "Premium / discount gate", group = "Setup", tooltip = "shorts only above the previous day midpoint, longs only below it")
+gapGate = input.bool(false, "Block on a gap in the way", group = "Setup", tooltip = "no entry while an unmitigated opposing gap sits between the entry and the draw")
+gapTf = input.string("60", "Gap timeframe", options = ["15", "60", "240"], group = "Setup")
+targetMode = input.string("R multiple", "Target", options = ["R multiple", "Draw"], group = "Setup", tooltip = "r multiple targets a fixed multiple of the stop distance. draw targets the nearest untaken level that pays the minimum R")
+targetR = input.float(4.0, "Target R", minval = 1.0, step = 0.5, group = "Setup", tooltip = "used by the r multiple target")
+minRR = input.float(1.0, "Min R to the draw", minval = 0.5, step = 0.25, group = "Setup", tooltip = "used by the draw target. the nearest level that pays at least this much")
+stopMode = input.string("Rejection high", "Stop", options = ["Rejection high", "Protected level"], group = "Setup", tooltip = "rejection high is the high (low) printed since the first reaction. protected level is the level itself or the rejection high, whichever is further")
+manage = input.string("Trail", "Management", options = ["Trail", "Break even", "None"], group = "Setup", tooltip = "after a bar closes through the internal low (high), trail moves the stop to each new lower high (higher low). break even moves it to the entry. none keeps the first stop")
+trailN = input.int(2, "Trail swing bars", minval = 1, maxval = 5, group = "Setup")
+riskPerTrade = input.float(300, "Risk per trade $", minval = 1, group = "Setup")
+
+sessOn = input.bool(true, "Session levels", group = "Sessions", tooltip = "asia and london highs and lows as levels")
+asiaSess = input.session("2000-0000", "Asia", group = "Sessions")
+ldnSess = input.session("0200-0500", "London", group = "Sessions")
+
+viewMode = input.string("Minimal", "View", options = ["Minimal", "Full"], group = "Display", tooltip = "minimal: prior day and week levels, setup in progress, trades. full: adds nearby swing and session levels and setups that were dropped, with the reason")
+showLevels = input.bool(true, "Levels", group = "Display")
+showPending = input.bool(true, "Setup in progress", group = "Display", tooltip = "the level, the rejection high and the stage reached")
+showPrices = input.bool(false, "Prices", group = "Display")
+showLabels = input.bool(true, "Labels", group = "Display", tooltip = "off hides all chart text and keeps lines")
+showSizing = input.bool(false, "Sizing on entry label", group = "Display")
+hideLosses = input.bool(false, "Hide stopped out trades", group = "Display", tooltip = "removes a trade from the chart once it hits its first stop. trades closed at break even or on a trailed stop stay. the table still counts the last result")
+levelsPerSide = input.int(3, "Levels per side", minval = 1, maxval = 10, group = "Display", tooltip = "display budget for swing and session levels in full view. every level is still tracked")
+maxTrades = input.int(3, "Trades kept", minval = 1, maxval = 20, group = "Display", tooltip = "display budget. finished trades are removed oldest first. open trades are never removed")
+textSize = input.string("Small", "Text", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = "Display")
+showTable = input.bool(true, "Table", group = "Display", inline = "t")
+tableSpot = input.string("Top Right", "", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = "Display", inline = "t")
+
+longCol = input.color(#2962FF, "Long", group = "Style", inline = "c")
+shortCol = input.color(#F23645, "Short", group = "Style", inline = "c")
+slCol = input.color(#000000, "SL / TP", group = "Style", inline = "c")
+lossCol = input.color(#787B86, "Stopped out", group = "Style", inline = "c")
+lvlCol = input.color(#000000, "Prior day / week", group = "Style", inline = "d")
+swingCol = input.color(#787B86, "Swings / sessions", group = "Style", inline = "d")
+eqCol = input.color(#787B86, "EQ", group = "Style", inline = "e")
+guardCol = input.color(color.new(#787B86, 40), "Protected level", group = "Style", inline = "e")
+dropCol = input.color(#787B86, "Dropped setup", group = "Style", inline = "e", tooltip = "the cross labels in full view, for example high retaken or expired")
+tblCustom = input.bool(false, "Custom table colors", group = "Style", inline = "g", tooltip = "off follows the chart text color")
+tblTitleCol = input.color(#D1D4DC, "Title", group = "Style", inline = "g")
+tblKeyCol = input.color(#787B86, "Labels", group = "Style", inline = "h")
+tblValCol = input.color(#D1D4DC, "Values", group = "Style", inline = "h")
+tblFillCol = input.color(color.new(#787B86, 90), "Fill", group = "Style", inline = "h")
+pendLong = input.color(color.new(#2962FF, 30), "In progress long", group = "Style", inline = "f", tooltip = "rejection line and stage tag of a setup that has not entered yet")
+pendShort = input.color(color.new(#F23645, 30), "In progress short", group = "Style", inline = "f")
+
+ink = #000000
+grey = #787B86
+noFill = color.new(color.black, 100)
+txt = textSize == "Tiny" ? size.tiny : textSize == "Small" ? size.small : textSize == "Normal" ? size.normal : textSize == "Large" ? size.large : size.huge
+float atrV = ta.atr(14)
+int chartSec = timeframe.in_seconds()
+int barMs = chartSec * 1000
+int ageMs = levelDays * DAY
+bool chartOk = chartSec >= 300 and chartSec < timeframe.in_seconds(structTf) and chartSec <= timeframe.in_seconds(keyTf)
+bool use4 = use4h and keyTf != "240" and chartSec < 14400
+
+price(float p) => str.tostring(p, format.mintick)
+clock(int t) => str.format_time(t, "dd MMM HH:mm", NY)
+pr(float p) => showPrices ? " " + price(p) : ""
+tagText(string s) => showLabels ? s : ""
+biasWord(int b) => b == 1 ? "bullish" : b == -1 ? "bearish" : "range"
+tfNm(string tf) => tf == "60" ? "1H" : tf == "240" ? "4H" : tf == "D" ? "1D" : tf + "m"
+
+type Bag
+    array<line> lines
+    array<label> labels
+    array<box> boxes
+
+method clean(Bag b) =>
+    for l in b.lines
+        line.delete(l)
+    for l in b.labels
+        label.delete(l)
+    for x in b.boxes
+        box.delete(x)
+    b.lines.clear()
+    b.labels.clear()
+    b.boxes.clear()
+    true
+
+newBag() => Bag.new(array.new<line>(), array.new<label>(), array.new<box>())
+
+type Level
+    string name
+    float p
+    int side
+    int kind
+    int born
+    int endT
+    int state = 0
+    bool pick = false
+    bool used = false
+
+type Sess
+    string name
+    bool on = false
+    float hi
+    float lo
+    int born
+
+type Gap
+    int dir
+    float top
+    float bot
+
+type Seq
+    int dir
+    int stage = 1
+    Level lv
+    float rej
+    int rejT
+    int rejBar
+    float leg
+    int legBar
+    int dispBar
+    int retBar
+    string why = ""
+    int endT
+
+type Trade
+    int dir
+    int state = 2
+    float entry
+    float stop
+    float stop0
+    float tp
+    float intLvl
+    bool armed = false
+    int t0
+    int bar0
+    int qty
+    float riskUsd
+    string guard
+    string drawName
+    string note
+    string result = ""
+    Bag bag
+    line entryLn
+    label entryTag
+    label slTag
+    label tpTag
+
+type Board
+    string blocked = "-"
+    Trade last
+
+var array<Level> levels = array.new<Level>()
+var array<Trade> trades = array.new<Trade>()
+var array<Sess> sessions = array.new<Sess>()
+var array<Gap> gaps = array.new<Gap>()
+var array<Seq> drops = array.new<Seq>()
+var Board st = Board.new()
+var Bag levelBag = newBag()
+var Bag seqBag = newBag()
+var Seq seq = na
+var int lastDay = na
+var int lastWeek = na
+
+if barstate.isfirst
+    sessions.push(Sess.new("AS"))
+    sessions.push(Sess.new("LDN"))
+
+structFeed() =>
+    float ph = ta.pivothigh(high, structN, structN)
+    float pl = ta.pivotlow(low, structN, structN)
+    var float hA = na
+    var float hB = na
+    var float lA = na
+    var float lB = na
+    if not na(ph)
+        hB := hA
+        hA := ph
+    if not na(pl)
+        lB := lA
+        lA := pl
+    [hA[1], hB[1], lA[1], lB[1]]
+
+swingFeed(int n) =>
+    float ph = ta.pivothigh(high, n, n)
+    float pl = ta.pivotlow(low, n, n)
+    [ph[1], pl[1], time[n + 1]]
+
+gapFeed() =>
+    bool bu = low[1] > high[3]
+    bool be = high[1] < low[3]
+    [time, bu ? 1 : be ? -1 : 0, bu ? low[1] : be ? low[3] : na, bu ? high[3] : be ? high[1] : na]
+
+[sh1, sh2, sl1, sl2] = request.security(syminfo.tickerid, structTf, structFeed(), lookahead = barmerge.lookahead_on)
+[rHi, rLo, rOpen] = request.security(syminfo.tickerid, "D", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[wHi, wLo, wOpen] = request.security(syminfo.tickerid, "W", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[kPh, kPl, kPt] = request.security(syminfo.tickerid, keyTf, swingFeed(keyN), lookahead = barmerge.lookahead_on)
+[fPh, fPl, fPt] = request.security(syminfo.tickerid, "240", swingFeed(keyN), lookahead = barmerge.lookahead_on)
+[gT, gDir, gTop, gBot] = request.security(syminfo.tickerid, gapTf, gapFeed(), lookahead = barmerge.lookahead_on)
+
+int structBias = na(sh1) or na(sh2) or na(sl1) or na(sl2) ? 0 : sh1 > sh2 and sl1 > sl2 ? 1 : sh1 < sh2 and sl1 < sl2 ? -1 : 0
+int bias = biasMode == "Long" ? 1 : biasMode == "Short" ? -1 : structBias
+float pdEq = (rHi + rLo) / 2
+bool gNew = gT != nz(gT[1])
+float loBrk = ta.lowest(low, brkBars)[1]
+float hiBrk = ta.highest(high, brkBars)[1]
+float trailHi = ta.pivothigh(high, trailN, trailN)
+float trailLo = ta.pivotlow(low, trailN, trailN)
+float gapPx = (ta.highest(high, 300) - ta.lowest(low, 300)) / 40
+float minHighN = ta.lowest(high, consBars)
+float maxLowN = ta.highest(low, consBars)
+float maxCloseN = ta.highest(close, consBars)
+float minCloseN = ta.lowest(close, consBars)
+var float cumBody = 0.0
+var float cumVol = 0.0
+cumBody += math.abs(close - open)
+cumVol += nz(volume)
+
+bool inAsia = not na(time(timeframe.period, asiaSess, NY))
+bool inLdn = not na(time(timeframe.period, ldnSess, NY))
+
+var int lastKPh = na
+var int lastKPl = na
+var int lastFPh = na
+var int lastFPl = na
+
+addLevel(string name, float p, int side, int kind, int born) =>
+    Level lv = Level.new()
+    lv.name := name
+    lv.p := p
+    lv.side := side
+    lv.kind := kind
+    lv.born := born
+    levels.push(lv)
+    lv
+
+rightTag(int x, float y, string s, color c, string tip) =>
+    label.new(x, y, tagText(s), xloc = xloc.bar_time, style = label.style_label_left, color = noFill, textcolor = c, size = txt, text_font_family = font.family_monospace, tooltip = tip)
+
+sizeText(Trade t) =>
+    (t.dir == 1 ? "HTC+" : "HTC-") + (showSizing ? " " + str.tostring(t.qty) + " contracts = $" + str.tostring(t.riskUsd, "#,##0") : "")
+
+tradeNote(Trade t) =>
+    float pts = math.abs(t.entry - t.stop0)
+    "HTC " + (t.dir == 1 ? "long" : "short") + "\nBias " + biasWord(bias) + " on " + tfNm(structTf) + "\nProtected " + t.guard + "\nEntry " + price(t.entry) + " at the close of the entry candle\nSL " + price(t.stop0) + " · " + str.tostring(pts, "#.##") + " pts\nTarget " + t.drawName + " " + price(t.tp) + "\n" + str.tostring(t.qty) + " contracts = $" + str.tostring(t.riskUsd, "#,##0")
+
+findDraw(int dir, float entry, float stop) =>
+    float tp = na
+    string nm = ""
+    float risk = math.abs(entry - stop)
+    for lv in levels
+        if lv.state == 0 and lv.side == dir and (lv.p - entry) * dir >= minRR * risk
+            if na(tp) or (lv.p - tp) * dir < 0
+                tp := lv.p
+                nm := lv.name
+    [tp, nm]
+
+gapBlocked(int dir, float entry, float tp) =>
+    bool hit = false
+    for g in gaps
+        if g.dir == -dir and g.top > math.min(entry, tp) and g.bot < math.max(entry, tp)
+            hit := true
+    hit
+
+noteDrop(Seq s, string why) =>
+    s.why := why
+    s.endT := time_close
+    if why == "expired"
+        s.lv.used := true
+    drops.push(s)
+    if drops.size() > 8
+        drops.shift()
+    true
+
+drawTrade(Trade t) =>
+    color c = t.dir == 1 ? longCol : shortCol
+    int x2 = t.t0 + 12 * barMs
+    t.entryLn := line.new(t.t0, t.entry, x2, t.entry, xloc = xloc.bar_time, color = c, style = line.style_solid, width = 2)
+    t.entryTag := rightTag(x2, t.entry, sizeText(t), c, t.note)
+    t.bag.lines.push(t.entryLn)
+    t.bag.labels.push(t.entryTag)
+    t.bag.lines.push(line.new(t.t0, t.stop0, x2, t.stop0, xloc = xloc.bar_time, color = slCol, style = line.style_dotted, width = 1))
+    t.slTag := rightTag(x2, t.stop0, "SL" + pr(t.stop0), slCol, "")
+    t.bag.labels.push(t.slTag)
+    t.bag.lines.push(line.new(t.t0, t.tp, x2, t.tp, xloc = xloc.bar_time, color = slCol, style = line.style_dotted, width = 1))
+    t.tpTag := rightTag(x2, t.tp, "TP " + t.drawName + pr(t.tp), slCol, "")
+    t.bag.labels.push(t.tpTag)
+    true
+
+finish(Trade t, string how, float exitPx) =>
+    t.state := 3
+    float pts = math.abs(t.entry - t.stop0)
+    float r = pts > 0 ? (exitPx - t.entry) * t.dir / pts : 0.0
+    t.result := how + " " + (r >= 0 ? "+" : "") + str.tostring(r, "#.##") + "R"
+    label.set_tooltip(t.entryTag, t.note + "\nResult: " + t.result + " at " + clock(time_close))
+    if not na(t.slTag)
+        label.delete(t.slTag)
+    if not na(t.tpTag)
+        label.delete(t.tpTag)
+    if how == "SL"
+        if hideLosses
+            t.bag.clean()
+        else
+            line.set_color(t.entryLn, lossCol)
+            label.set_textcolor(t.entryTag, lossCol)
+    true
+
+openTrade(Seq s, float entry, float stop, float tp, string dn) =>
+    Trade t = Trade.new()
+    t.dir := s.dir
+    t.entry := entry
+    t.stop := stop
+    t.stop0 := stop
+    t.tp := tp
+    t.intLvl := s.leg
+    t.t0 := time_close
+    t.bar0 := bar_index
+    float pts = math.abs(entry - stop)
+    t.qty := pts > 0 ? int(math.floor(riskPerTrade / (pts * syminfo.pointvalue))) : 0
+    t.riskUsd := t.qty * pts * syminfo.pointvalue
+    t.guard := s.lv.name + " " + price(s.lv.p) + ", rejection " + price(s.rej)
+    t.drawName := dn
+    t.note := tradeNote(t)
+    t.bag := newBag()
+    drawTrade(t)
+    trades.push(t)
+    st.last := t
+    st.blocked := "-"
+    true
+
+pruneTrades() =>
+    if hideLosses and trades.size() > 0
+        for i = trades.size() - 1 to 0
+            Trade h = trades.get(i)
+            if h.state == 3 and str.startswith(h.result, "SL")
+                trades.remove(i)
+    if trades.size() > maxTrades
+        for i = 0 to trades.size() - 1
+            Trade t = trades.get(i)
+            if t.state == 3
+                t.bag.clean()
+                trades.remove(i)
+                break
+    true
+
+drawLevel(Bag bag, Level lv, array<float> used, float gapPx) =>
+    color c = lv.kind == 0 ? lvlCol : swingCol
+    string sty = lv.kind == 0 ? line.style_solid : line.style_dotted
+    string tip = lv.name + " " + price(lv.p) + (lv.kind == 0 ? " · prior range extreme" : lv.kind == 1 ? " · session level" : " · swing formed " + clock(lv.born))
+    bag.lines.push(line.new(lv.born, lv.p, time_close, lv.p, xloc = xloc.bar_time, color = c, style = sty, width = 1))
+    bool crowded = false
+    for u in used
+        if math.abs(u - lv.p) < gapPx
+            crowded := true
+    if not crowded
+        used.push(lv.p)
+        bag.labels.push(rightTag(time_close, lv.p, lv.name + pr(lv.p), c, tip))
+    true
+
+drawLevels(Bag bag) =>
+    bag.clean()
+    if showLevels
+        array<float> used = array.new<float>()
+        if not na(pdEq) and not na(rOpen)
+            bag.lines.push(line.new(rOpen, pdEq, time_close, pdEq, xloc = xloc.bar_time, color = eqCol, style = line.style_dashed, width = 1))
+            bag.labels.push(rightTag(time_close, pdEq, "EQ" + pr(pdEq), eqCol, "previous day midpoint"))
+            used.push(pdEq)
+        for lv in levels
+            lv.pick := false
+        if viewMode == "Full"
+            for s in array.from(1, -1)
+                for k = 1 to levelsPerSide
+                    Level best = na
+                    float bd = na
+                    for lv in levels
+                        if lv.state == 0 and lv.kind != 0 and lv.side == s and not lv.pick
+                            float d = math.abs(lv.p - close)
+                            if na(bd) or d < bd
+                                bd := d
+                                best := lv
+                    if not na(best)
+                        best.pick := true
+        for lv in levels
+            if lv.state == 0 and (lv.kind == 0 or lv.pick)
+                drawLevel(bag, lv, used, gapPx)
+    true
+
+drawSeq(Bag bag) =>
+    bag.clean()
+    if showPending and not na(seq)
+        color c = seq.dir == 1 ? pendLong : pendShort
+        string stageName = seq.stage == 1 ? "reaction" : seq.stage == 2 ? "displacement" : "retest"
+        bag.lines.push(line.new(seq.lv.born, seq.lv.p, time_close, seq.lv.p, xloc = xloc.bar_time, color = guardCol, style = line.style_dotted, width = 1))
+        bag.lines.push(line.new(seq.rejT, seq.rej, time_close, seq.rej, xloc = xloc.bar_time, color = c, style = line.style_dashed, width = 1))
+        bag.labels.push(rightTag(time_close, seq.rej, "HTC " + str.tostring(seq.stage) + "/3 " + stageName + pr(seq.rej), c, seq.lv.name + " " + price(seq.lv.p) + ". rejection high so far. the stop if the entry candle prints"))
+    if viewMode == "Full" and drops.size() > 0
+        for d in drops
+            bag.labels.push(label.new(d.endT, d.rej, tagText("× " + d.why), xloc = xloc.bar_time, style = label.style_label_left, color = noFill, textcolor = dropCol, size = txt, text_font_family = font.family_monospace, tooltip = d.lv.name + " " + price(d.lv.p)))
+    true
+
+bool longEntry = false
+bool shortEntry = false
+string fillMsg = ""
+
+if barstate.isconfirmed and chartOk
+    bool newDay = not na(rOpen) and (na(lastDay) or rOpen != lastDay)
+    if newDay
+        lastDay := rOpen
+        for lv in levels
+            if lv.state == 0 and (lv.name == "PDH" or lv.name == "PDL")
+                lv.state := 2
+                lv.endT := rOpen
+        if not na(rHi) and not na(rLo)
+            addLevel("PDH", rHi, 1, 0, rOpen)
+            addLevel("PDL", rLo, -1, 0, rOpen)
+    bool newWeek = not na(wOpen) and (na(lastWeek) or wOpen != lastWeek)
+    if newWeek
+        lastWeek := wOpen
+        for lv in levels
+            if lv.state == 0 and (lv.name == "PWH" or lv.name == "PWL")
+                lv.state := 2
+                lv.endT := wOpen
+        if not na(wHi) and not na(wLo)
+            addLevel("PWH", wHi, 1, 0, wOpen)
+            addLevel("PWL", wLo, -1, 0, wOpen)
+
+    for i = 0 to sessions.size() - 1
+        Sess s = sessions.get(i)
+        bool flag = i == 0 ? inAsia : inLdn
+        if flag
+            if not s.on
+                s.on := true
+                s.hi := high
+                s.lo := low
+                s.born := time
+            else
+                s.hi := math.max(s.hi, high)
+                s.lo := math.min(s.lo, low)
+        else if s.on
+            s.on := false
+            if sessOn
+                addLevel(s.name + ".H", s.hi, 1, 1, s.born)
+                addLevel(s.name + ".L", s.lo, -1, 1, s.born)
+
+    if not na(kPh) and (na(lastKPh) or kPt != lastKPh)
+        lastKPh := kPt
+        if time - kPt <= ageMs
+            addLevel(tfNm(keyTf) + " H", kPh, 1, 2, kPt)
+    if not na(kPl) and (na(lastKPl) or kPt != lastKPl)
+        lastKPl := kPt
+        if time - kPt <= ageMs
+            addLevel(tfNm(keyTf) + " L", kPl, -1, 2, kPt)
+    if use4
+        if not na(fPh) and (na(lastFPh) or fPt != lastFPh)
+            lastFPh := fPt
+            if time - fPt <= ageMs
+                addLevel("4H H", fPh, 1, 2, fPt)
+        if not na(fPl) and (na(lastFPl) or fPt != lastFPl)
+            lastFPl := fPt
+            if time - fPt <= ageMs
+                addLevel("4H L", fPl, -1, 2, fPt)
+    while levels.size() > 150
+        levels.remove(0)
+
+    if gNew and gDir != 0 and not na(gTop) and not na(gBot)
+        gaps.push(Gap.new(gDir, gTop, gBot))
+        if gaps.size() > 60
+            gaps.shift()
+    if gaps.size() > 0
+        for i = gaps.size() - 1 to 0
+            Gap g = gaps.get(i)
+            bool dies = g.dir == 1 ? close < g.bot : close > g.top
+            if dies
+                gaps.remove(i)
+
+    for t in trades
+        if t.state == 2 and time >= t.t0 and bar_index > t.bar0
+            bool stopTouched = t.dir == 1 ? low <= t.stop : high >= t.stop
+            bool tpTouched = t.dir == 1 ? high >= t.tp : low <= t.tp
+            if stopTouched
+                finish(t, t.stop == t.stop0 ? "SL" : t.stop == t.entry ? "BE" : "TRAIL", t.stop)
+            else if tpTouched
+                finish(t, "TP", t.tp)
+            else
+                if not t.armed and (t.dir == 1 ? close > t.intLvl : close < t.intLvl)
+                    t.armed := true
+                    if manage == "Break even"
+                        t.stop := t.entry
+                if t.armed and manage == "Trail"
+                    if t.dir == -1 and not na(trailHi) and bar_index - trailN > t.bar0 and trailHi < t.stop and trailHi > close
+                        t.stop := trailHi
+                    if t.dir == 1 and not na(trailLo) and bar_index - trailN > t.bar0 and trailLo > t.stop and trailLo < close
+                        t.stop := trailLo
+
+    if not na(seq) and seq.dir != bias
+        noteDrop(seq, "bias changed")
+        seq := na
+
+    if na(seq) and bias != 0
+        int u = -bias
+        Level pick = na
+        float pd = na
+        for lv in levels
+            if lv.state == 0 and not lv.used and lv.side == u and u * (lv.p - close) > 0
+                float ext = u == 1 ? high : low
+                bool near = u * (ext - lv.p) >= -approachAtr * atrV
+                bool held = u * (close - lv.p) < 0
+                if near and held
+                    float rng = high - low
+                    float wk = u == 1 ? high - math.max(open, close) : math.min(open, close) - low
+                    bool wickRej = rng > 0 and wk / rng * 100 >= wickPct
+                    bool cons = u == 1 ? (minHighN >= lv.p - approachAtr * atrV and maxCloseN < lv.p) : (maxLowN <= lv.p + approachAtr * atrV and minCloseN > lv.p)
+                    if wickRej or cons
+                        float dd = math.abs(lv.p - close)
+                        if na(pd) or dd < pd
+                            pd := dd
+                            pick := lv
+        if not na(pick)
+            seq := Seq.new(dir = bias, lv = pick, rej = u == 1 ? high : low, rejT = time, rejBar = bar_index)
+
+    if not na(seq)
+        int u = -seq.dir
+        float ext = u == 1 ? high : low
+        float aw = u == 1 ? low : high
+        bool isNew = seq.rejBar == bar_index
+        string why = ""
+        if u * (close - seq.lv.p) > 0
+            why := "level retaken"
+        else if bar_index - seq.rejBar > seqBars
+            why := "expired"
+        else if not isNew and u * (close - seq.rej) > 0
+            why := "high retaken"
+        if why != ""
+            noteDrop(seq, why)
+            seq := na
+        else
+            if not isNew and u * (ext - seq.rej) > 0
+                seq.rej := ext
+            if seq.stage == 1
+                bool candle = seq.dir == -1 ? close < open : close > open
+                bool brk = seq.dir == -1 ? close < loBrk : close > hiBrk
+                if candle and brk and math.abs(close - open) >= dispAtr * atrV
+                    seq.stage := 2
+                    seq.dispBar := bar_index
+                    seq.leg := aw
+                    seq.legBar := bar_index
+            if seq.stage >= 2 and bar_index > seq.dispBar
+                if u * (aw - seq.leg) < 0
+                    seq.leg := aw
+                    seq.legBar := bar_index
+                bool deep = u * (ext - seq.leg) >= retestPct / 100.0 * u * (seq.rej - seq.leg)
+                if deep and u * (seq.rej - seq.leg) >= dispAtr * atrV
+                    seq.stage := 3
+                    seq.retBar := bar_index
+                else if seq.stage == 3 and bar_index - seq.retBar > flipWin
+                    seq.stage := 2
+            if seq.stage == 3
+                float body = math.abs(close - open)
+                bool candle = seq.dir == -1 ? close < open : close > open
+                bool brk = seq.dir == -1 ? close < loBrk : close > hiBrk
+                float sumB = 0.0
+                float sumV = 0.0
+                int cnt = 0
+                int span = math.min(bar_index - seq.legBar - 1, 50)
+                if span > 0
+                    sumB := cumBody[1] - cumBody[span + 1]
+                    sumV := cumVol[1] - cumVol[span + 1]
+                    cnt := span
+                bool bodyOk = cnt == 0 or body >= flipRatio * sumB / cnt
+                bool volOk = not useVol or cnt == 0 or volume >= sumV / cnt
+                bool held2 = u * (close - seq.lv.p) < 0 and u * (close - seq.rej) <= 0
+                if candle and brk and bodyOk and volOk and held2 and body >= dispAtr * atrV
+                    float entry = close
+                    float guardPx = u == 1 ? math.max(seq.lv.p, seq.rej) : math.min(seq.lv.p, seq.rej)
+                    float stopPx = stopMode == "Protected level" ? guardPx : u == 1 ? math.max(seq.rej, high) : math.min(seq.rej, low)
+                    float rsk = math.abs(entry - stopPx)
+                    bool premOk = not premGate or na(pdEq) or (seq.dir == -1 ? entry > pdEq : entry < pdEq)
+                    [dTp, dNm] = findDraw(seq.dir, entry, stopPx)
+                    float tp = targetMode == "Draw" ? dTp : entry + seq.dir * targetR * rsk
+                    string dn = targetMode == "Draw" ? dNm : str.tostring(targetR, "#.##") + "R"
+                    string blk = ""
+                    if rsk <= 0
+                        blk := "no stop distance"
+                    else if not premOk
+                        blk := seq.dir == -1 ? "discount, not a short" : "premium, not a long"
+                    else if targetMode == "Draw" and na(tp)
+                        blk := "no draw ahead"
+                    else if gapGate and gapBlocked(seq.dir, entry, na(dTp) ? tp : dTp)
+                        blk := "gap in the way"
+                    if blk == ""
+                        Seq done = seq
+                        done.lv.used := true
+                        bool opened = openTrade(done, entry, stopPx, tp, dn)
+                        if opened
+                            pruneTrades()
+                            longEntry := done.dir == 1
+                            shortEntry := done.dir == -1
+                            Trade lt = st.last
+                            fillMsg := "HTC Model+ " + (done.dir == 1 ? "long " : "short ") + syminfo.ticker + " @ " + price(lt.entry) + " SL " + price(lt.stop0) + " TP " + price(lt.tp)
+                        seq := na
+                    else
+                        st.blocked := blk
+
+    for lv in levels
+        if lv.state == 0
+            bool crossed = lv.side == 1 ? high > lv.p : low < lv.p
+            if crossed
+                lv.state := 1
+                lv.endT := time_close
+            else if lv.kind != 0 and time - lv.born > ageMs
+                lv.state := 2
+                lv.endT := time_close
+
+if barstate.islast
+    drawLevels(levelBag)
+    drawSeq(seqBag)
+
+alertcondition(longEntry, "HTC Model+ — Long", "HTC Model+ — Long {{ticker}} @ {{close}}")
+alertcondition(shortEntry, "HTC Model+ — Short", "HTC Model+ — Short {{ticker}} @ {{close}}")
+if fillMsg != ""
+    alert(fillMsg, alert.freq_once_per_bar_close)
+
+var table board = table.new(tableSpot == "Top Right" ? position.top_right : tableSpot == "Bottom Right" ? position.bottom_right : tableSpot == "Top Left" ? position.top_left : position.bottom_left, 2, 7, border_width = 0)
+
+color keyC = tblCustom ? tblKeyCol : color.new(chart.fg_color, 50)
+color valC = tblCustom ? tblValCol : chart.fg_color
+color fillC = tblCustom ? tblFillCol : color.new(grey, 90)
+color titleC = tblCustom ? tblTitleCol : chart.fg_color
+
+row(int r, string k, string v, string tip) =>
+    table.cell(board, 0, r, k, text_color = keyC, text_size = txt, text_font_family = font.family_monospace, text_halign = text.align_left)
+    table.cell(board, 1, r, v, text_color = valC, bgcolor = fillC, text_size = txt, text_font_family = font.family_monospace, text_halign = text.align_left, tooltip = tip)
+    true
+
+if barstate.islast and showTable
+    table.clear(board, 0, 0, 1, 6)
+    table.cell(board, 0, 0, "HTC+", text_color = titleC, text_size = txt, text_font_family = font.family_monospace, text_halign = text.align_left)
+    string biasText = chartOk ? biasWord(bias) + (bias == 0 ? " · no trade" : "") + " · " + tfNm(structTf) : "chart must be 5m or higher and below " + tfNm(structTf)
+    string zoneText = na(pdEq) ? "-" : (close > pdEq ? "premium" : "discount") + " · EQ " + price(pdEq)
+    string drawText = "-"
+    float dBest = na
+    if bias != 0
+        for lv in levels
+            if lv.state == 0 and lv.side == bias and (lv.p - close) * bias > 0
+                float dd2 = (lv.p - close) * bias
+                if na(dBest) or dd2 < dBest
+                    dBest := dd2
+                    drawText := lv.name + " " + price(lv.p)
+    string setupText = "waiting for a reaction"
+    string setupTip = ""
+    if not na(seq)
+        string nm = seq.stage == 1 ? "reaction" : seq.stage == 2 ? "displacement" : "retest"
+        setupText := "stage " + str.tostring(seq.stage) + "/3 " + nm + " · " + seq.lv.name + " " + price(seq.lv.p)
+        setupTip := "rejection high " + price(seq.rej)
+    for t in trades
+        if t.state == 2
+            setupText := (t.dir == 1 ? "HTC+" : "HTC-") + " in at " + price(t.entry) + " · SL " + price(t.stop) + " · TP " + price(t.tp)
+            setupTip := t.note
+    string lastText = "-"
+    string lastTip = ""
+    if not na(st.last)
+        lastText := (st.last.dir == 1 ? "HTC+" : "HTC-") + " " + (st.last.result != "" ? st.last.result : "open")
+        lastTip := st.last.note
+    row(1, "Bias", biasText, "last two swing highs and lows of the structure timeframe. a range is not traded")
+    row(2, "Zone", zoneText, "close against the previous day midpoint")
+    row(3, "Draw", drawText, "nearest untaken level in the bias direction")
+    row(4, "Setup", setupText, setupTip)
+    row(5, "Blocked", st.blocked, "last entry candle that did not become a trade")
+    row(6, "Last", lastText, lastTip)

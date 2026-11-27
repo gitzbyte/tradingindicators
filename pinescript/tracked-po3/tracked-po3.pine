@@ -1,0 +1,526 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("Tracked PO3 | @arleay", "PO3· | @arleay", overlay = true, max_lines_count = 200, max_labels_count = 200, max_boxes_count = 200)
+
+max_bars_back(time, 5000)
+
+const string NY = "America/New_York"
+const int MIN = 60000
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+
+po3Tf = input.string("4H", "Timeframe", options = ["15m", "30m", "1H", "4H", "Daily", "Weekly"], group = "PO3", inline = "tf")
+useMid = input.bool(false, "Use NY midnight", group = "PO3", inline = "tf", tooltip = "daily candles open at 00:00 new york instead of the session open")
+sessOpen = input.string("Futures", "Session open", options = ["Futures", "Forex"], group = "PO3", tooltip = "futures open at 18:00 new york, forex at 17:00. sets where the 4h, daily and weekly candles start")
+candleCount = input.int(1, "Candles", minval = 1, maxval = 5, group = "PO3", tooltip = "1 draws the live candle only. more adds the closed candles to its left, each with its own phases")
+
+offsetBars = input.int(20, "Offset", minval = 1, maxval = 200, group = "Candle", tooltip = "bars between the last chart bar and the candle")
+upBody = input.color(#9E9E9E, "Body", group = "Candle", inline = "bd")
+dnBody = input.color(#2E2E2E, "", group = "Candle", inline = "bd")
+upBorder = input.color(#000000, "Border", group = "Candle", inline = "br")
+dnBorder = input.color(#000000, "", group = "Candle", inline = "br")
+upWick = input.color(#000000, "Wick", group = "Candle", inline = "wk")
+dnWick = input.color(#000000, "", group = "Candle", inline = "wk")
+candleSize = input.string("Medium", "Size", options = ["Small", "Medium", "Large"], group = "Candle")
+gapBars = input.int(2, "Spacing", minval = 1, maxval = 10, group = "Candle", tooltip = "bars between candles when more than one is drawn")
+
+pxCol = input.color(#000000, "", group = "Projections", inline = "px")
+showPx = input.bool(true, "OHLC price", group = "Projections", inline = "px")
+pxSize = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = "Projections", inline = "px")
+openCol = input.color(color.new(#000000, 40), "", group = "Projections", inline = "op")
+showOpenLn = input.bool(true, "Open line", group = "Projections", inline = "op")
+openW = input.int(1, "Width", minval = 1, maxval = 4, group = "Projections", inline = "op")
+hlCol = input.color(color.new(#000000, 40), "", group = "Projections", inline = "hl")
+showHL = input.bool(true, "L/H lines", group = "Projections", inline = "hl")
+hlW = input.int(1, "Width", minval = 1, maxval = 4, group = "Projections", inline = "hl")
+projStyle = input.string("Dotted", "Line style", options = ["Dotted", "Dashed", "Solid"], group = "Projections")
+
+showAmd = input.bool(true, "Phases on the candle", group = "Tracked PO3", tooltip = "show the current phase next to each PO3 candle")
+phasePosition = input.string("Above", "Phase text position", options = ["Above", "Below", "Right"], group = "Tracked PO3")
+po3Gate = input.bool(true, "Sweep must pass the open", group = "Tracked PO3", tooltip = "the sweep has to go beyond the candle's open before the move back in counts as manipulation")
+showDev = input.bool(true, "Developing range", group = "Tracked PO3", tooltip = "show accumulating while the live candle is building a range")
+showNames = input.bool(true, "Phase names", group = "Tracked PO3", inline = "nm")
+nameCol = input.color(color.new(#000000, 20), "", group = "Tracked PO3", inline = "nm")
+nameSize = input.string("Tiny", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = "Tracked PO3", inline = "nm")
+colorPhaseByDirection = input.bool(false, "Color phase text by direction", group = "Tracked PO3")
+bullPhaseColor = input.color(#008000, "Bullish phase text", group = "Tracked PO3")
+bearPhaseColor = input.color(#C62828, "Bearish phase text", group = "Tracked PO3")
+phasePad = input.int(3, "Phase spacing (bars)", minval = 0, maxval = 10, group = "Tracked PO3", tooltip = "extra room around candles when phase text is shown")
+tfLimit = input.int(15, "Timeframe limit (min)", minval = 1, group = "Tracked PO3", tooltip = "phase display limit for intraday PO3. daily and weekly also support charts through 4h using 1-minute data above this limit")
+
+rangeMin = input.int(8, "Range min bars", minval = 3, maxval = 60, group = "Range", tooltip = "shortest run of bars that counts as a consolidation")
+rangeMax = input.int(60, "Range max bars", minval = 10, maxval = 200, group = "Range", tooltip = "how far back the range is searched. it never reaches before the candle's open")
+rangeAtr = input.float(5.0, "Range height max (ATR)", minval = 1.0, step = 0.5, group = "Range", tooltip = "the range may not be taller than this many 14-bar atrs")
+driftPct = input.int(50, "Range max drift %", minval = 10, maxval = 100, group = "Range", tooltip = "net move across the range as a share of its height. keeps trending runs from counting as accumulation")
+dispAtr = input.float(0.8, "Return body min (ATR)", minval = 0.0, step = 0.1, group = "Range", tooltip = "the reversal must close back inside the range or beyond its opposite edge, with a body of at least this many atrs. 0 disables the minimum body size")
+manipMin = input.int(30, "Manipulation expiry (min)", minval = 1, group = "Range", tooltip = "the sweep is dropped if no close back inside the range comes within this many minutes")
+
+showTable = input.bool(true, "Panel", group = "Panel")
+panelLayout = input.string("Detailed", "Panel layout", options = ["Detailed", "Compact"], group = "Panel")
+rangeUnits = input.string("Price", "Range", options = ["Price", "Ticks", "Percent"], group = "Panel")
+tblY = input.string("Top", "", options = ["Top", "Middle", "Bottom"], group = "Panel", inline = "ps")
+tblX = input.string("Right", "", options = ["Left", "Center", "Right"], group = "Panel", inline = "ps")
+tblBg = input.color(#F0F3FA, "Label", group = "Panel", inline = "ps")
+tblTxt = input.color(#000000, "Text", group = "Panel", inline = "ps")
+showPhaseRows = input.bool(true, "Phase rows", group = "Panel", tooltip = "adds the live candle's phase and the read of its sweep under the countdown")
+tblSize = input.string("Tiny", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = "Panel")
+
+grey = #787B86
+noFill = color.new(#000000, 100)
+
+sz(string s) => s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.huge
+lineSty(string s) => s == "Solid" ? line.style_solid : s == "Dashed" ? line.style_dashed : line.style_dotted
+price(float p) => str.tostring(p, format.mintick)
+clock(int t) => str.format_time(t, "HH:mm", NY)
+
+int pMin = po3Tf == "15m" ? 15 : po3Tf == "30m" ? 30 : po3Tf == "1H" ? 60 : po3Tf == "4H" ? 240 : po3Tf == "Daily" ? 1440 : 10080
+int shiftMs = po3Tf == "Daily" and useMid ? 0 : (sessOpen == "Futures" ? 6 : 7) * 3600000
+poKeyAt(int t) =>
+    int shifted = t + shiftMs
+    int mDay = hour(shifted, NY) * 60 + minute(shifted, NY)
+    int mWeek = ((dayofweek(shifted, NY) + 5) % 7) * 1440 + mDay
+    t - (pMin == 10080 ? mWeek : mDay % pMin) * MIN
+
+int poKey = poKeyAt(time)
+bool newPo = na(poKey[1]) or poKey != poKey[1]
+bool candleOk = timeframe.isintraday and timeframe.in_seconds() * 2 <= pMin * 60
+int phaseChartLimit = pMin >= 1440 ? math.max(tfLimit, 240) : tfLimit
+bool amdOk = candleOk and timeframe.in_seconds() <= phaseChartLimit * 60
+bool useHtfPhaseFeed = amdOk and timeframe.in_seconds() > tfLimit * 60
+float atrV = ta.atr(14)
+int hw = candleSize == "Small" ? 2 : candleSize == "Medium" ? 3 : 5
+
+type Bag
+    array<line> lines
+    array<label> labels
+    array<box> boxes
+
+method clean(Bag b) =>
+    for l in b.lines
+        line.delete(l)
+    for l in b.labels
+        label.delete(l)
+    for x in b.boxes
+        box.delete(x)
+    b.lines.clear()
+    b.labels.clear()
+    b.boxes.clear()
+    true
+
+newBag() => Bag.new(array.new<line>(), array.new<label>(), array.new<box>())
+
+type Po
+    int key
+    int endT
+    int bar0
+    float o
+    float h
+    float l
+    float c
+    int hBar
+    int lBar
+
+type Read
+    int dir
+    int state = 1
+    int key
+    float rHi
+    float rLo
+    int rBars
+    float mo
+    float manExt
+    int manT0
+    float distExt
+    string why = ""
+
+type Board
+    string blocked = ""
+    float devHi
+    float devLo
+    int devN
+    int devKey
+
+var array<Po> candles = array.new<Po>()
+var array<Read> reads = array.new<Read>()
+var Board st = Board.new()
+var Bag bag = newBag()
+
+if candleOk
+    if newPo or candles.size() == 0
+        candles.push(Po.new(poKey, poKey + pMin * MIN, bar_index, open, high, low, close, bar_index, bar_index))
+        while candles.size() > 8
+            candles.shift()
+    else
+        Po cp = candles.last()
+        if high > cp.h
+            cp.h := high
+            cp.hBar := bar_index
+        if low < cp.l
+            cp.l := low
+            cp.lBar := bar_index
+        cp.c := close
+
+drop(Read r, string why, Board st) =>
+    r.state := 5
+    r.why := why
+    st.blocked := (r.dir == 1 ? "low" : "high") + " sweep " + clock(time_close) + ": " + why
+    true
+
+stepRead(Read r, float atrV, Board st) =>
+    bool isLong = r.dir == 1
+    bool through = isLong ? low < r.manExt : high > r.manExt
+    if r.state == 2 and through
+        float far = isLong ? r.rHi : r.rLo
+        bool cleared = not na(r.distExt) and (r.distExt - far) * r.dir > 0
+        if not cleared
+            r.state := 1
+            r.manT0 := time
+            r.distExt := na
+    if r.state == 1
+        if isLong and low < r.manExt
+            r.manExt := low
+        else if not isLong and high > r.manExt
+            r.manExt := high
+        bool farClose = isLong ? close > r.rHi : close < r.rLo
+        bool backIn = isLong ? close > r.rLo and close <= r.rHi : close < r.rHi and close >= r.rLo
+        bool strong = math.abs(close - open) >= dispAtr * atrV and (isLong ? close > open : close < open)
+        if strong and (backIn or farClose)
+            bool passed = not po3Gate or (isLong ? r.manExt < r.mo : r.manExt > r.mo)
+            if passed
+                r.state := 2
+                r.distExt := isLong ? high : low
+            else
+                drop(r, "sweep stayed inside the open", st)
+        else if farClose
+            drop(r, "closed through the far side without a strong reversal body", st)
+        else if time_close - r.manT0 >= manipMin * MIN
+            drop(r, "no close back inside in " + str.tostring(manipMin) + " min", st)
+    else if r.state == 2
+        if through
+            r.state := 6
+            r.why := "traded back through the sweep at " + clock(time_close)
+        else
+            r.distExt := isLong ? math.max(r.distExt, high) : math.min(r.distExt, low)
+    true
+
+seed(int bar0, float atrV) =>
+    float hi = na
+    float lo = na
+    float bHi = na
+    float bLo = na
+    int n = 0
+    int cap = math.min(rangeMax, bar_index - bar0)
+    if cap >= rangeMin
+        for i = 1 to cap
+            hi := na(hi) ? high[i] : math.max(hi, high[i])
+            lo := na(lo) ? low[i] : math.min(lo, low[i])
+            if na(hi) or na(lo) or hi - lo > rangeAtr * atrV
+                break
+            n := i
+            bHi := hi
+            bLo := lo
+    bool good = n >= rangeMin
+    if good
+        float height = bHi - bLo
+        good := height > 0 and math.abs(close[1] - close[n]) <= driftPct / 100.0 * height
+    int dir = 0
+    if good
+        bool up = high > bHi
+        bool dn = low < bLo
+        if up and not dn
+            dir := -1
+        else if dn and not up
+            dir := 1
+        else if up and dn
+            dir := 2
+    [dir, bHi, bLo, n, good]
+
+updatePhases(array<Read> reads, Board st, int poKey, bool newPo, int startBar, float parentOpen, float atrV) =>
+    if newPo
+        for r in reads
+            if r.key != poKey
+                if r.state == 1
+                    drop(r, "candle closed before a move back in", st)
+                else if r.state == 2
+                    r.state := 3
+        st.devKey := na
+    [sd, sHi, sLo, sN, sGood] = seed(startBar, atrV)
+    if sGood and sd == 0
+        st.devHi := sHi
+        st.devLo := sLo
+        st.devN := sN
+        st.devKey := poKey
+    else
+        st.devKey := na
+    if sd == 2
+        st.blocked := "range swept on both sides in one bar at " + clock(time_close)
+    else if sd != 0
+        bool overlap = false
+        for r in reads
+            if r.key == poKey and (r.state == 1 or r.state == 2) and sLo < r.rHi and sHi > r.rLo
+                overlap := true
+                if r.dir != sd
+                    st.blocked := "opposite sweep at " + clock(time_close) + " while a read is live"
+        if not overlap
+            Read nr = Read.new(sd, 1, poKey, sHi, sLo, sN, parentOpen, sd == 1 ? low : high, time, na)
+            reads.push(nr)
+    for r in reads
+        if r.key == poKey and (r.state == 1 or r.state == 2)
+            stepRead(r, atrV, st)
+    while reads.size() > 60
+        int gone = -1
+        for i = 0 to reads.size() - 1
+            if gone < 0 and reads.get(i).state >= 3
+                gone := i
+        if gone < 0
+            break
+        reads.remove(gone)
+    true
+
+selectRead(array<Read> reads, int key) =>
+    Read live = na
+    Read last = na
+    for r in reads
+        if r.key == key and r.state != 5
+            last := r
+            if r.state <= 2
+                live := r
+    na(live) ? last : live
+
+latestRead(int key) => selectRead(reads, key)
+
+phaseFeed() =>
+    int key = poKeyAt(time)
+    bool newWindow = na(key[1]) or key != key[1]
+    float engineAtr = ta.atr(14)
+    var array<Read> engineReads = array.new<Read>()
+    var Board engineBoard = Board.new()
+    var int startBar = na
+    var float parentOpen = na
+    if newWindow
+        startBar := bar_index
+        parentOpen := open
+    if not na(engineAtr)
+        updatePhases(engineReads, engineBoard, key, newWindow, startBar, parentOpen, engineAtr)
+    Read r = selectRead(engineReads, key)
+    [time_close, key, na(r) ? 0 : r.state, na(r) ? 0 : r.dir, na(r) ? float(na) : r.rHi, na(r) ? float(na) : r.rLo, na(r) ? int(na) : r.rBars, parentOpen, na(r) ? float(na) : r.manExt, na(r) ? int(na) : r.manT0, na(r) ? float(na) : r.distExt, na(r) ? "" : r.why, engineBoard.devKey, engineBoard.devHi, engineBoard.devLo, engineBoard.devN, engineBoard.blocked]
+
+if amdOk and not useHtfPhaseFeed and barstate.isconfirmed and not na(atrV) and candles.size() > 0
+    Po cur = candles.last()
+    updatePhases(reads, st, poKey, newPo, cur.bar0, cur.o, atrV)
+
+if useHtfPhaseFeed
+    [ends, keys, states, dirs, highs, lows, counts, opens, sweeps, sweepTimes, extremes, reasons, devKeys, devHighs, devLows, devCounts, blocked] = request.security_lower_tf(syminfo.tickerid, "1", phaseFeed())
+    int closedCount = keys.size()
+    if barstate.isrealtime and not barstate.isconfirmed and closedCount > 0 and ends.last() > timenow
+        closedCount -= 1
+    if closedCount > 0
+        for i = 0 to closedCount - 1
+            int key = keys.get(i)
+            if i == closedCount - 1 or key != keys.get(i + 1)
+                if reads.size() > 0
+                    Read last = reads.last()
+                    if last.key == key
+                        reads.pop()
+                    else if last.state == 1
+                        last.state := 5
+                    else if last.state == 2
+                        last.state := 3
+                if states.get(i) != 0
+                    reads.push(Read.new(dirs.get(i), states.get(i), key, highs.get(i), lows.get(i), counts.get(i), opens.get(i), sweeps.get(i), sweepTimes.get(i), extremes.get(i), reasons.get(i)))
+                    if reads.size() > 8
+                        reads.shift()
+                st.devKey := devKeys.get(i)
+                st.devHi := devHighs.get(i)
+                st.devLo := devLows.get(i)
+                st.devN := devCounts.get(i)
+                st.blocked := blocked.get(i)
+
+seg(int x1, float y1, int x2, float y2, color c, string s, int w) =>
+    bag.lines.push(line.new(x1, y1, x2, y2, color = c, style = s, width = w))
+    true
+
+tag(int x, float y, string tx, color c, string stl, string szz, string tip) =>
+    bag.labels.push(label.new(x, y, tx, style = stl, color = noFill, textcolor = c, size = szz, text_font_family = font.family_monospace, tooltip = tip))
+    true
+
+phaseName(Read r) => r.state == 1 ? "Manipulation" : r.state == 2 ? "Distribution " + (r.dir == 1 ? "up" : "down") : r.state == 3 ? "Complete" : r.state == 6 ? "Failed" : "Dropped"
+
+sweepText(Read r) =>
+    bool past = r.dir == 1 ? r.manExt < r.mo : r.manExt > r.mo
+    (r.dir == 1 ? "low swept to " : "high swept to ") + price(r.manExt) + (past ? " past the open" : " inside the open")
+
+rangeText(Po p) =>
+    float d = p.h - p.l
+    rangeUnits == "Ticks" ? str.tostring(math.round(d / syminfo.mintick)) + " ticks" : rangeUnits == "Percent" ? str.tostring(d / p.l * 100, "#.##") + "%" : str.tostring(d, format.mintick) + " " + syminfo.currency
+
+countdown(int endT) =>
+    int now = barstate.isrealtime ? timenow : time_close
+    int s = math.max(0, int(math.floor((endT - now) / 1000.0)))
+    int d = int(s / 86400)
+    int h = int((s % 86400) / 3600)
+    int m = int((s % 3600) / 60)
+    (d > 0 ? str.tostring(d) + "d " : "") + str.tostring(h, "00") + ":" + str.tostring(m, "00") + ":" + str.tostring(s % 60, "00")
+
+
+candleTip(Po p) =>
+    Read r = latestRead(p.key)
+    string read = ""
+    if not na(r)
+        read := "\n" + phaseName(r) + " · " + sweepText(r) + "\naccumulation " + price(r.rLo) + " – " + price(r.rHi) + " · " + str.tostring(r.rBars) + " bars" + (r.why != "" ? "\n" + r.why : "")
+    po3Tf + " candle from " + str.format_time(p.key, "EEE dd MMM HH:mm", NY) + "\nO " + price(p.o) + "  H " + price(p.h) + "\nL " + price(p.l) + "  C " + price(p.c) + "\nrange " + rangeText(p) + read
+
+drawPhase(Po p, bool live, int xc, int right) =>
+    Read r = latestRead(p.key)
+    bool active = not na(r) and r.state <= 2
+    bool developing = live and showDev and not active and st.devKey == p.key
+    string tx = ""
+    string pendingTip = ""
+    if developing
+        tx := "Accumulating"
+    else if not na(r)
+        float far = r.dir == 1 ? r.rHi : r.rLo
+        bool cleared = not na(r.distExt) and (r.distExt - far) * r.dir > 0
+        tx := r.state == 1 ? "Manipulating" : r.state == 2 ? (cleared ? "Distributing" : "Distributing?") : phaseName(r)
+        if r.state == 2 and not cleared
+            string edge = r.dir == 1 ? "above the range high at " : "below the range low at "
+            pendingTip := "Price closed back inside the range after the sweep. To confirm distribution, price must trade " + edge + price(far) + ". A wick through the level is enough.\n\n"
+    else if live and st.devKey != p.key
+        tx := "Waiting for range"
+        pendingTip := "This PO3 candle has no qualifying consolidation yet. The range needs at least " + str.tostring(rangeMin) + (useHtfPhaseFeed ? " one-minute bars" : " chart bars") + " and must meet the range filters.\n\n"
+    if tx != ""
+        int x = phasePosition == "Right" ? right : xc
+        float y = phasePosition == "Above" ? p.h : phasePosition == "Below" ? p.l : (p.h + p.l) / 2
+        string style = phasePosition == "Above" ? label.style_label_down : phasePosition == "Below" ? label.style_label_up : label.style_label_left
+        color phaseTextColor = nameCol
+        if colorPhaseByDirection and not developing and not na(r)
+            phaseTextColor := r.dir == 1 ? bullPhaseColor : bearPhaseColor
+        tag(x, y, tx, phaseTextColor, style, sz(nameSize), pendingTip + candleTip(p))
+    true
+
+drawAll() =>
+    bag.clean()
+    int n = candles.size()
+    if candleOk and n > 0
+        bool phases = showAmd and showNames and amdOk
+        int pad = phases ? phasePad : 0
+        int first = math.max(0, n - candleCount)
+        int step = 2 * hw + 1 + 2 * pad + gapBars
+        int x0 = bar_index + offsetBars + pad + hw
+        string ps = lineSty(projStyle)
+        for i = first to n - 1
+            Po p = candles.get(i)
+            bool live = i == n - 1
+            int xc = x0 + (i - first) * step
+            int lb = xc - hw
+            int rb = xc + hw
+            bool up = p.c >= p.o
+            color wk = up ? upWick : dnWick
+            float top = math.max(p.o, p.c)
+            float bot = math.min(p.o, p.c)
+            if p.h > top
+                seg(xc, p.h, xc, top, wk, line.style_solid, 1)
+            if p.l < bot
+                seg(xc, bot, xc, p.l, wk, line.style_solid, 1)
+            if top - bot < syminfo.mintick * 0.5
+                seg(lb, p.o, rb, p.o, up ? upBorder : dnBorder, line.style_solid, 1)
+            else
+                bag.boxes.push(box.new(lb, top, rb, bot, border_color = up ? upBorder : dnBorder, bgcolor = up ? upBody : dnBody))
+            if phases
+                drawPhase(p, live, xc, rb + pad + 2)
+            tag(xc, top, " ", noFill, label.style_none, size.tiny, candleTip(p))
+            if live
+                int back = bar_index - 4999
+                if showOpenLn
+                    seg(math.max(p.bar0, back), p.o, lb, p.o, openCol, ps, openW)
+                if showHL
+                    seg(math.max(p.hBar, back), p.h, xc, p.h, hlCol, ps, hlW)
+                    seg(math.max(p.lBar, back), p.l, xc, p.l, hlCol, ps, hlW)
+                if showPx
+                    array<float> lv = array.from(p.o, p.h, p.l, p.c)
+                    array<string> nm = array.from("open", "high", "low", "close")
+                    array<float> uP = array.new<float>()
+                    array<string> uN = array.new<string>()
+                    for k = 0 to 3
+                        float v = lv.get(k)
+                        int at = -1
+                        if uP.size() > 0
+                            for j = 0 to uP.size() - 1
+                                if math.abs(uP.get(j) - v) < syminfo.mintick * 0.5
+                                    at := j
+                        if at < 0
+                            uP.push(v)
+                            uN.push(nm.get(k))
+                        else
+                            uN.set(at, uN.get(at) + " / " + nm.get(k))
+                    for j = 0 to uP.size() - 1
+                        tag(rb + pad + 2, uP.get(j), price(uP.get(j)), pxCol, label.style_label_left, sz(pxSize), uN.get(j))
+    true
+
+if barstate.islast
+    drawAll()
+
+posOf(string y, string x) =>
+    y == "Top" ? (x == "Left" ? position.top_left : x == "Center" ? position.top_center : position.top_right) : y == "Middle" ? (x == "Left" ? position.middle_left : x == "Center" ? position.middle_center : position.middle_right) : (x == "Left" ? position.bottom_left : x == "Center" ? position.bottom_center : position.bottom_right)
+
+bool compactPanel = panelLayout == "Compact"
+int panelRows = compactPanel ? 3 : 6
+color panelEdge = compactPanel ? #42464E : color.new(grey, 40)
+var table board = table.new(posOf(tblY, tblX), 1, panelRows, bgcolor = tblBg, frame_color = panelEdge, frame_width = 1, border_color = panelEdge, border_width = 1)
+
+cell(int r, string tx, string s, string tip) =>
+    table.cell(board, 0, r, tx, text_color = tblTxt, bgcolor = tblBg, text_size = s, text_font_family = font.family_monospace, tooltip = tip)
+    true
+
+if barstate.islast and showTable
+    table.clear(board, 0, 0, 0, panelRows - 1)
+    string ts = sz(tblSize)
+    string big = tblSize == "Tiny" ? size.normal : tblSize == "Small" ? size.large : size.huge
+    if compactPanel
+        string tfTitle = po3Tf == "Daily" ? "1D" : po3Tf == "Weekly" ? "1W" : str.upper(po3Tf)
+        cell(0, tfTitle + " CANDLE PO3°" + MARK, ts, CR)
+        if candleOk and candles.size() > 0
+            Po p = candles.last()
+            string compactRange = rangeUnits == "Price" ? str.tostring(p.h - p.l, format.mintick) : rangeText(p)
+            cell(1, countdown(p.endT), big, "time left in the " + po3Tf + " candle")
+            cell(2, "Range: " + compactRange, ts, "high to low of the live candle")
+        else
+            cell(1, "--:--:--", big, "use an intraday chart at or below half the " + po3Tf + " candle")
+            cell(2, "Range: —", ts, "")
+    else
+        cell(0, str.upper(po3Tf) + " CANDLE" + MARK, ts, "")
+        int row = 1
+        if not candleOk or candles.size() == 0
+            cell(1, "use an intraday chart at or below half the " + po3Tf + " candle", ts, "")
+            row := 2
+        else
+            Po p = candles.last()
+            cell(1, countdown(p.endT), big, "time left in the " + po3Tf + " candle")
+            cell(2, "Range: " + rangeText(p), ts, "high to low of the live candle")
+            row := 3
+            if showPhaseRows and showAmd
+                string ph = "Waiting"
+                string det = "no range in this candle yet"
+                string tip = st.blocked != "" ? "last dropped sweep: " + st.blocked : "no dropped sweeps"
+                Read r = latestRead(p.key)
+                bool liveRead = not na(r) and r.state <= 2
+                if not amdOk
+                    ph := "Phases off"
+                    det := "needs a chart from 1m to " + str.tostring(phaseChartLimit) + "m"
+                else if liveRead
+                    float far = r.dir == 1 ? r.rHi : r.rLo
+                    bool cleared = not na(r.distExt) and (r.distExt - far) * r.dir > 0
+                    ph := phaseName(r)
+                    det := r.state == 1 ? sweepText(r) + " · reverse by " + clock(r.manT0 + manipMin * MIN) : sweepText(r) + (cleared ? "" : " · needs " + price(far))
+                else if st.devKey == p.key
+                    ph := "Accumulation?"
+                    det := "range " + price(st.devLo) + " – " + price(st.devHi) + " · " + str.tostring(st.devN) + " bars"
+                else if not na(r)
+                    ph := phaseName(r)
+                    det := sweepText(r) + (r.why != "" ? " · " + r.why : "")
+                cell(3, ph, ts, tip)
+                cell(4, det, ts, tip)
+                row := 5
+        cell(row, "free · " + HANDLE + " on X", ts, CR)

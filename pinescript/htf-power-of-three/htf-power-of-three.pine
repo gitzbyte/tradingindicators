@@ -1,0 +1,753 @@
+//@version=6
+indicator("HTF Power of Three+", "HTF PO3+", overlay=true, max_lines_count=500, max_boxes_count=300, max_labels_count=500, max_bars_back=5000, dynamic_requests=true)
+
+const string G_MAIN = "PO3 settings"
+const string G_APPEAR = "PO3 appearance"
+const string G_INTRA = "Intra candles"
+const string G_LIVE = "Live projections"
+const string G_PAST = "Previous projections"
+const string G_RANGE = "Dealing range"
+const string G_WEEK = "Weekly profile"
+const string G_VOLUME = "Volume"
+const string G_TIME = "Time & price"
+const string G_DAYS_1 = "Weekdays · Candle 1"
+const string G_DAYS_2 = "Weekdays · Candle 2"
+const string G_INFO = "PO3 info"
+
+string po3Tf = input.timeframe("D", "Timeframe", inline="tf", group=G_MAIN)
+bool nyMidnight = input.bool(false, "Use NY midnight", inline="tf", group=G_MAIN)
+int candleCount = input.int(3, "HTF candles", minval=1, maxval=20, group=G_MAIN)
+string zone = input.string("America/New_York", "Time zone", group=G_MAIN)
+
+string barStyle = input.string("Candle", "Bar style", options=["Candle", "Bar"], inline="style", group=G_APPEAR)
+bool hidePo3 = input.bool(false, "Hide PO3", inline="style", group=G_APPEAR)
+string candleSize = input.string("Medium", "Size", options=["Small", "Medium", "Large"], inline="size", group=G_APPEAR)
+int candleOffset = input.int(10, "Offset", minval=-100, maxval=300, inline="size", group=G_APPEAR)
+int candleGap = input.int(1, "Candle spacing", minval=0, maxval=10, group=G_APPEAR)
+color bullBody = input.color(#4CAF50, "Body", inline="body", group=G_APPEAR)
+color bearBody = input.color(#000000, "", inline="body", group=G_APPEAR)
+color bullBorder = input.color(#787B86, "Border", inline="border", group=G_APPEAR)
+color bearBorder = input.color(#000000, "", inline="border", group=G_APPEAR)
+color bullWick = input.color(#787B86, "Wick", inline="wick", group=G_APPEAR)
+color bearWick = input.color(#787B86, "", inline="wick", group=G_APPEAR)
+color bullBar = input.color(#787B86, "Bar", inline="bar", group=G_APPEAR)
+color bearBar = input.color(#787B86, "", inline="bar", group=G_APPEAR)
+int wickWidth = input.int(1, "Wick / bar width", minval=1, maxval=3, group=G_APPEAR)
+bool showTime = input.bool(false, "Time labels", inline="time", group=G_APPEAR)
+string timeFormat = input.string("24h", "Format", options=["24h", "AM/PM"], inline="time", group=G_APPEAR)
+color timeColor = input.color(#787B86, "Time color", group=G_APPEAR)
+string labelSize = input.string("Tiny", "Label size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=G_APPEAR)
+
+bool showIntra = input.bool(false, "Show intra candles", group=G_INTRA)
+string intraTf = input.timeframe("60", "Intra timeframe", group=G_INTRA)
+string intraSize = input.string("Small", "Size", options=["Small", "Medium", "Large"], inline="intrasize", group=G_INTRA)
+string intraSide = input.string("Left", "Side", options=["Left", "Right"], inline="intrasize", group=G_INTRA)
+int intraGap = input.int(4, "Gap", minval=0, maxval=30, group=G_INTRA)
+int maxIntra = input.int(24, "Visible intra candles", minval=1, maxval=40, group=G_INTRA)
+bool intraTime = input.bool(false, "Time labels", inline="intratime", group=G_INTRA)
+string intraTimeFormat = input.string("24h", "Format", options=["24h", "AM/PM"], inline="intratime", group=G_INTRA)
+color intraTimeColor = input.color(#787B86, "Time color", group=G_INTRA)
+bool intraOpen = input.bool(false, "Open line", inline="intraopen", group=G_INTRA)
+color intraOpenColor = input.color(color.new(#787B86, 50), "", inline="intraopen", group=G_INTRA)
+string intraOpenStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="intraopen", group=G_INTRA)
+int intraOpenWidth = input.int(1, "Width", minval=1, maxval=3, group=G_INTRA)
+
+bool livePrices = input.bool(true, "OHLC prices", inline="prices", group=G_LIVE)
+color priceColor = input.color(#787B86, "", inline="prices", group=G_LIVE)
+bool liveOpen = input.bool(true, "Open line", inline="liveopen", group=G_LIVE)
+color liveOpenColor = input.color(color.new(#787B86, 55), "", inline="liveopen", group=G_LIVE)
+string liveOpenStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="liveopen", group=G_LIVE)
+int liveOpenWidth = input.int(1, "Width", minval=1, maxval=3, group=G_LIVE)
+bool liveHL = input.bool(true, "High / low", inline="livehl", group=G_LIVE)
+color liveHLColor = input.color(color.new(#787B86, 65), "", inline="livehl", group=G_LIVE)
+string liveHLStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="livehl", group=G_LIVE)
+int liveHLWidth = input.int(1, "Width", minval=1, maxval=3, group=G_LIVE)
+
+bool pastTime = input.bool(true, "O / C time", inline="pasttime", group=G_PAST)
+color pastTimeColor = input.color(color.new(#787B86, 80), "", inline="pasttime", group=G_PAST)
+string pastTimeStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="pasttime", group=G_PAST)
+int pastTimeWidth = input.int(1, "Width", minval=1, maxval=3, group=G_PAST)
+bool pastOpen = input.bool(true, "Open line", inline="pastopen", group=G_PAST)
+color pastOpenColor = input.color(color.new(#787B86, 75), "", inline="pastopen", group=G_PAST)
+string pastOpenStyle = input.string("Solid", "Style", options=["Solid", "Dotted", "Dashed"], inline="pastopen", group=G_PAST)
+int pastOpenWidth = input.int(1, "Width", minval=1, maxval=3, group=G_PAST)
+bool pastHL = input.bool(true, "High / low", inline="pasthl", group=G_PAST)
+color pastHLColor = input.color(color.new(#787B86, 80), "", inline="pasthl", group=G_PAST)
+string pastHLStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="pasthl", group=G_PAST)
+int pastHLWidth = input.int(1, "Width", minval=1, maxval=3, group=G_PAST)
+bool pastEq = input.bool(false, "Equilibrium", inline="pasteq", group=G_PAST)
+color pastEqColor = input.color(color.new(#787B86, 60), "", inline="pasteq", group=G_PAST)
+string pastEqStyle = input.string("Dashed", "Style", options=["Solid", "Dotted", "Dashed"], inline="pasteq", group=G_PAST)
+int pastEqWidth = input.int(1, "Width", minval=1, maxval=3, group=G_PAST)
+string eqType = input.string("Wick", "Equilibrium type", options=["Wick", "Body"], group=G_PAST)
+
+bool showRange = input.bool(false, "Show dealing range", inline="range", group=G_RANGE)
+bool rangeLabels = input.bool(true, "Labels", inline="range", group=G_RANGE)
+bool syncRange = input.bool(true, "Sync with displayed candles", group=G_RANGE)
+int rangeCount = input.int(5, "Range candles", minval=1, maxval=100, group=G_RANGE)
+bool extendOpens = input.bool(false, "Extend previous opens", group=G_RANGE)
+color extendedColor = input.color(color.new(#9C6BAC, 30), "Open color", inline="extend", group=G_RANGE)
+string extendedStyle = input.string("Solid", "Style", options=["Solid", "Dotted", "Dashed"], inline="extend", group=G_RANGE)
+color rangeHighColor = input.color(#787B86, "High", inline="drh", group=G_RANGE)
+string rangeHighStyle = input.string("Solid", "Style", options=["Solid", "Dotted", "Dashed"], inline="drh", group=G_RANGE)
+color rangeLowColor = input.color(#787B86, "Low", inline="drl", group=G_RANGE)
+string rangeLowStyle = input.string("Solid", "Style", options=["Solid", "Dotted", "Dashed"], inline="drl", group=G_RANGE)
+color rangeEqColor = input.color(#787B86, "Equilibrium", inline="dreq", group=G_RANGE)
+string rangeEqStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="dreq", group=G_RANGE)
+color rangeQuarterColor = input.color(color.new(#787B86, 50), "Quarters", inline="drq", group=G_RANGE)
+string rangeQuarterStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="drq", group=G_RANGE)
+int rangeWidth = input.int(1, "Width", minval=1, maxval=3, group=G_RANGE)
+
+bool weeklyProfile = input.bool(false, "Show weekly profile", tooltip="uses daily po3 candles and adds the developing week", group=G_WEEK)
+string weeklySize = input.string("Medium", "Candle size", options=["Small", "Medium", "Large"], inline="weeklysize", group=G_WEEK)
+int weeklyOffset = input.int(0, "Offset", minval=0, maxval=50, inline="weeklysize", group=G_WEEK)
+bool weeklyOpen = input.bool(true, "Weekly open", inline="weekopen", group=G_WEEK)
+color weeklyOpenColor = input.color(color.new(#787B86, 45), "", inline="weekopen", group=G_WEEK)
+string weeklyOpenStyle = input.string("Dotted", "Style", options=["Solid", "Dotted", "Dashed"], inline="weekopen", group=G_WEEK)
+int weeklyOpenWidth = input.int(1, "Width", minval=1, maxval=3, group=G_WEEK)
+
+bool showVolume = input.bool(false, "PO3 volume bars", inline="vol", group=G_VOLUME)
+bool showIntraVolume = input.bool(false, "Intra volume bars", inline="vol", group=G_VOLUME)
+bool showVolumeMa = input.bool(false, "Volume MA", inline="ma", group=G_VOLUME)
+int volumeLength = input.int(5, "Length", minval=1, maxval=100, inline="ma", group=G_VOLUME)
+color volumeMaColor = input.color(#FFB74D, "MA color", group=G_VOLUME)
+string volumePosition = input.string("Below", "Position", options=["Above", "Below"], group=G_VOLUME)
+int volumeHeight = input.int(15, "Bar height (%)", minval=5, maxval=40, group=G_VOLUME)
+int volumeGap = input.int(15, "Gap from candles (%)", minval=0, maxval=100, group=G_VOLUME)
+color bullVolume = input.color(color.new(#26A69A, 45), "Bullish", inline="volcolor", group=G_VOLUME)
+color bearVolume = input.color(color.new(#EF5350, 45), "Bearish", inline="volcolor", group=G_VOLUME)
+
+bool useTimePrice = input.bool(false, "Enable time & price", inline="mode", group=G_TIME)
+string timePriceMode = input.string("Session", "Mode", options=["Macros", "Session", "Day of the week"], inline="mode", group=G_TIME)
+bool sessionGaps = input.bool(false, "Session gaps", inline="gaps", group=G_TIME)
+string gapType = input.string("Close to open", "", options=["Close to open", "Open to open"], inline="gaps", group=G_TIME)
+color gapUpColor = input.color(color.new(#4CAF50, 25), "Up gap", inline="gapcolor", group=G_TIME)
+color gapDownColor = input.color(color.new(#000000, 25), "Down gap", inline="gapcolor", group=G_TIME)
+bool s1Use = input.bool(true, "Session 1", inline="s1", group=G_TIME)
+string s1Hours = input.session("0200-0500", "", inline="s1", group=G_TIME)
+color s1Bull = input.color(#2962FF, "", inline="s1", group=G_TIME)
+color s1Bear = input.color(#2962FF, "", inline="s1", group=G_TIME)
+bool s2Use = input.bool(true, "Session 2", inline="s2", group=G_TIME)
+string s2Hours = input.session("0800-1100", "", inline="s2", group=G_TIME)
+color s2Bull = input.color(#F23645, "", inline="s2", group=G_TIME)
+color s2Bear = input.color(#F23645, "", inline="s2", group=G_TIME)
+bool s3Use = input.bool(true, "Session 3", inline="s3", group=G_TIME)
+string s3Hours = input.session("1330-1600", "", inline="s3", group=G_TIME)
+color s3Bull = input.color(#4CAF50, "", inline="s3", group=G_TIME)
+color s3Bear = input.color(#000000, "", inline="s3", group=G_TIME)
+bool d1Mon = input.bool(true, "Monday", inline="d1a", group=G_DAYS_1)
+bool d1Tue = input.bool(true, "Tuesday", inline="d1a", group=G_DAYS_1)
+bool d1Wed = input.bool(true, "Wednesday", inline="d1a", group=G_DAYS_1)
+bool d1Thu = input.bool(true, "Thursday", inline="d1b", group=G_DAYS_1)
+bool d1Fri = input.bool(false, "Friday", inline="d1b", group=G_DAYS_1)
+bool d2Mon = input.bool(false, "Monday", inline="d2a", group=G_DAYS_2)
+bool d2Tue = input.bool(false, "Tuesday", inline="d2a", group=G_DAYS_2)
+bool d2Wed = input.bool(false, "Wednesday", inline="d2a", group=G_DAYS_2)
+bool d2Thu = input.bool(false, "Thursday", inline="d2b", group=G_DAYS_2)
+bool d2Fri = input.bool(true, "Friday", inline="d2b", group=G_DAYS_2)
+
+bool showInfo = input.bool(true, "Show info", inline="info", group=G_INFO)
+string infoMode = input.string("Table", "", options=["Table", "On chart"], inline="info", group=G_INFO)
+string infoSize = input.string("Small", "Size", options=["Tiny", "Small", "Normal", "Large", "Huge"], inline="info", group=G_INFO)
+string infoLocation = input.string("Middle Right", "Table location", options=["Top Left", "Top Center", "Top Right", "Middle Left", "Middle Center", "Middle Right", "Bottom Left", "Bottom Center", "Bottom Right"], group=G_INFO)
+bool infoTimeframe = input.bool(true, "Timeframe", inline="infofields", group=G_INFO)
+bool infoCountdown = input.bool(true, "Time to close", inline="infofields", group=G_INFO)
+bool infoRange = input.bool(true, "Range", inline="infofields", group=G_INFO)
+string rangeUnits = input.string("Price", "Range units", options=["Price", "Pips", "Ticks"], group=G_INFO)
+color infoColor = input.color(#50535C, "Text", inline="infocolor", group=G_INFO)
+color infoBg = input.color(color.new(#D1D4DC, 100), "Background", inline="infocolor", group=G_INFO)
+color infoFrame = input.color(#787B86, "Border", inline="infocolor", group=G_INFO)
+
+type Po3Candle
+    int key
+    int finish
+    int first
+    int last
+    int hiStamp
+    int loStamp
+    int slot
+    float o
+    float h
+    float l
+    float c
+    float v
+    bool missingVolume
+    bool partial
+    string name
+
+type Canvas
+    array<line> lines
+    array<box> boxes
+    array<label> labels
+    int ln = 0
+    int bx = 0
+    int lb = 0
+
+f_style(string value) =>
+    value == "Dotted" ? line.style_dotted : value == "Dashed" ? line.style_dashed : line.style_solid
+
+f_size(string value) =>
+    switch value
+        "Tiny" => size.tiny
+        "Small" => size.small
+        "Normal" => size.normal
+        "Large" => size.large
+        => size.huge
+
+f_position(string value) =>
+    switch value
+        "Top Left" => position.top_left
+        "Top Center" => position.top_center
+        "Top Right" => position.top_right
+        "Middle Left" => position.middle_left
+        "Middle Center" => position.middle_center
+        "Middle Right" => position.middle_right
+        "Bottom Left" => position.bottom_left
+        "Bottom Center" => position.bottom_center
+        => position.bottom_right
+
+f_width(string value) =>
+    value == "Small" ? 2 : value == "Medium" ? 4 : 6
+
+f_tf(string value) =>
+    float n = str.tonumber(value)
+    na(n) ? (value == "D" ? "1D" : value == "W" ? "1W" : value == "M" ? "1M" : value) : n >= 60 and n % 60 == 0 ? str.tostring(int(n / 60)) + "H" : value + "m"
+
+string mainTf = weeklyProfile ? "D" : po3Tf
+string mode = useTimePrice and not weeklyProfile ? timePriceMode : "Timeframe"
+float chartSeconds = timeframe.in_seconds()
+float mainSeconds = timeframe.in_seconds(mainTf)
+float intraSeconds = timeframe.in_seconds(intraTf)
+int chartMs = int(chartSeconds * 1000)
+float pipValue = syminfo.type == "forex" ? (syminfo.currency == "JPY" ? 0.01 : 0.0001) : syminfo.mintick * 10
+float rangeUnit = rangeUnits == "Ticks" ? syminfo.mintick : rangeUnits == "Pips" ? pipValue : 1.0
+bool daysOverlap = (d1Mon and d2Mon) or (d1Tue and d2Tue) or (d1Wed and d2Wed) or (d1Thu and d2Thu) or (d1Fri and d2Fri)
+bool anyDays = d1Mon or d1Tue or d1Wed or d1Thu or d1Fri or d2Mon or d2Tue or d2Wed or d2Thu or d2Fri
+bool isIntradayMain = mainSeconds < 86400
+bool dividesMain = not isIntradayMain or mainSeconds % chartSeconds == 0
+bool validMain = chart.is_standard and not na(chartSeconds) and (mode == "Timeframe" ? chartSeconds <= mainSeconds and dividesMain : mode == "Macros" ? chartSeconds <= 600 and 600 % chartSeconds == 0 : chartSeconds <= 3600) and (mode != "Day of the week" or (not daysOverlap and anyDays))
+bool validIntra = not showIntra or intraSeconds < (mode == "Macros" ? 600 : mode == "Timeframe" ? mainSeconds : 86400)
+
+f_midnight(int stamp, int dayShift) =>
+    timestamp(zone, year(stamp, zone), month(stamp, zone), dayofmonth(stamp, zone) + dayShift, 0, 0)
+
+f_period(int stamp, string tf, int exchangeStart, int exchangeEnd) =>
+    int first = exchangeStart
+    int finish = exchangeEnd
+    if nyMidnight
+        float seconds = timeframe.in_seconds(tf)
+        if seconds < 86400
+            int midnight = f_midnight(stamp, 0)
+            int length = int(seconds * 1000)
+            first := midnight + int(math.floor((stamp - midnight) / length)) * length
+            finish := math.min(first + length, f_midnight(stamp, 1))
+        else if str.endswith(tf, "M")
+            int months = int(str.tonumber(str.replace(tf, "M", "")))
+            months := na(months) ? 1 : months
+            int monthNumber = (year(stamp, zone) - 1970) * 12 + month(stamp, zone) - 1
+            int group = int(math.floor(monthNumber / months)) * months
+            first := timestamp(zone, 1970 + int(math.floor(group / 12)), group % 12 + 1, 1, 0, 0)
+            finish := timestamp(zone, 1970 + int(math.floor((group + months) / 12)), (group + months) % 12 + 1, 1, 0, 0)
+        else if str.endswith(tf, "W") or tf == "W"
+            int weeks = int(str.tonumber(str.replace(tf, "W", "")))
+            weeks := na(weeks) ? 1 : weeks
+            int weekday = dayofweek(stamp, zone)
+            int back = weekday == dayofweek.sunday ? 6 : weekday - dayofweek.monday
+            int monday = f_midnight(stamp, -back)
+            int epochMonday = timestamp(zone, 1970, 1, 5, 0, 0)
+            int serial = int(math.round((monday - epochMonday) / 604800000.0))
+            int offset = serial % weeks
+            first := f_midnight(stamp, -back - offset * 7)
+            finish := timestamp(zone, year(first, zone), month(first, zone), dayofmonth(first, zone) + weeks * 7, 0, 0)
+        else
+            int days = math.max(1, int(math.round(seconds / 86400)))
+            int midnight = f_midnight(stamp, 0)
+            int epochDay = timestamp(zone, 1970, 1, 1, 0, 0)
+            int serial = int(math.round((midnight - epochDay) / 86400000.0))
+            int offset = serial % days
+            first := f_midnight(stamp, -offset)
+            finish := timestamp(zone, year(first, zone), month(first, zone), dayofmonth(first, zone) + days, 0, 0)
+    [first, finish]
+
+f_session(int stamp, string hours) =>
+    int hh1 = int(str.tonumber(str.substring(hours, 0, 2)))
+    int mm1 = int(str.tonumber(str.substring(hours, 2, 4)))
+    int hh2 = int(str.tonumber(str.substring(hours, 5, 7)))
+    int mm2 = int(str.tonumber(str.substring(hours, 7, 9)))
+    int first = timestamp(zone, year(stamp, zone), month(stamp, zone), dayofmonth(stamp, zone), hh1, mm1)
+    if stamp < first
+        first := timestamp(zone, year(stamp, zone), month(stamp, zone), dayofmonth(stamp, zone) - 1, hh1, mm1)
+    bool overnight = hh2 * 60 + mm2 <= hh1 * 60 + mm1
+    int finish = timestamp(zone, year(first, zone), month(first, zone), dayofmonth(first, zone) + (overnight ? 1 : 0), hh2, mm2)
+    [first, finish, stamp >= first and stamp < finish]
+
+f_daySelected(int weekday, bool second) =>
+    second ? (weekday == 2 ? d2Mon : weekday == 3 ? d2Tue : weekday == 4 ? d2Wed : weekday == 5 ? d2Thu : weekday == 6 ? d2Fri : false) : (weekday == 2 ? d1Mon : weekday == 3 ? d1Tue : weekday == 4 ? d1Wed : weekday == 5 ? d1Thu : weekday == 6 ? d1Fri : false)
+
+f_window(int stamp, int exchangeStart, int exchangeEnd) =>
+    [periodFirst, periodFinish] = f_period(stamp, mainTf, exchangeStart, exchangeEnd)
+    int first = periodFirst
+    int finish = periodFinish
+    int slot = 0
+    string name = f_tf(mainTf)
+    bool included = true
+    if mode == "Macros"
+        int minuteNow = minute(stamp, zone)
+        included := minuteNow >= 50 or minuteNow < 10
+        first := int(math.floor(stamp / 60000.0)) * 60000 - (minuteNow >= 50 ? minuteNow - 50 : minuteNow) * 60000
+        finish := first + 600000
+        name := "Macro"
+    else if mode == "Session"
+        included := false
+        array<string> sessions = array.from(s1Hours, s2Hours, s3Hours)
+        array<bool> enabled = array.from(s1Use, s2Use, s3Use)
+        for i = 0 to 2
+            [sessionFirst, sessionFinish, inside] = f_session(stamp, array.get(sessions, i))
+            if not included and array.get(enabled, i) and inside
+                first := sessionFirst
+                finish := sessionFinish
+                slot := i + 1
+                name := "Session " + str.tostring(slot)
+                included := true
+    else if mode == "Day of the week"
+        int weekday = dayofweek(stamp, zone)
+        slot := f_daySelected(weekday, false) ? 1 : f_daySelected(weekday, true) ? 2 : 0
+        included := slot != 0
+        int back = weekday == 1 ? 6 : weekday - 2
+        int earliest = 6
+        int latest = 0
+        for day = 2 to 6
+            if f_daySelected(day, slot == 2)
+                earliest := math.min(earliest, day)
+                latest := math.max(latest, day)
+        first := f_midnight(stamp, -back + earliest - 2)
+        finish := f_midnight(stamp, -back + latest - 1)
+        name := "DOTW " + str.tostring(slot)
+    [first, finish, slot, name, included]
+
+method ingest(array<Po3Candle> candles, int key, int finish, int slot, string name, int stamp, int closeStamp, float op, float hi, float lo, float cl, float vol, bool partial, int capacity) =>
+    int index = na
+    if array.size(candles) > 0
+        for i = array.size(candles) - 1 to math.max(0, array.size(candles) - 12)
+            Po3Candle candidate = array.get(candles, i)
+            if candidate.key == key and candidate.slot == slot
+                index := i
+                break
+    if na(index)
+        array.push(candles, Po3Candle.new(key=key, finish=finish, first=stamp, last=closeStamp, hiStamp=stamp, loStamp=stamp, slot=slot, o=op, h=hi, l=lo, c=cl, v=nz(vol), missingVolume=na(vol), partial=partial, name=name))
+    else
+        Po3Candle candle = array.get(candles, index)
+        if hi > candle.h
+            candle.h := hi
+            candle.hiStamp := stamp
+        if lo < candle.l
+            candle.l := lo
+            candle.loStamp := stamp
+        candle.c := cl
+        candle.v += nz(vol)
+        candle.missingVolume := candle.missingVolume or na(vol)
+        candle.last := closeStamp
+        candle.partial := candle.partial or partial
+        if index != array.size(candles) - 1
+            array.remove(candles, index)
+            array.push(candles, candle)
+    while array.size(candles) > capacity
+        array.shift(candles)
+
+var array<Po3Candle> mainCandles = array.new<Po3Candle>()
+var array<Po3Candle> intraCandles = array.new<Po3Candle>()
+var array<Po3Candle> weeklyCandles = array.new<Po3Candle>()
+var int firstLoadedStamp = time
+var bool cutBoundary = false
+
+[windowFirst, windowFinish, windowSlot, windowName, windowActive] = f_window(time, time(mainTf), time_close(mainTf))
+[weekFirst, weekFinish] = f_period(time, "W", time("W"), time_close("W"))
+[intraFirst, intraFinish] = f_period(time, intraTf, time(intraTf), time_close(intraTf))
+
+if validMain
+    if windowActive
+        if time >= windowFirst and time_close <= windowFinish
+            mainCandles.ingest(windowFirst, windowFinish, windowSlot, windowName, time, time_close, open, high, low, close, volume, windowFirst < firstLoadedStamp, 160)
+        else
+            cutBoundary := true
+    if weeklyProfile
+        if time >= weekFirst and time_close <= weekFinish
+            weeklyCandles.ingest(weekFirst, weekFinish, 0, "1W", time, time_close, open, high, low, close, volume, weekFirst < firstLoadedStamp, 8)
+        else
+            cutBoundary := true
+    if showIntra and validIntra
+        if intraSeconds >= chartSeconds
+            int first = math.max(intraFirst, windowFirst)
+            int finish = math.min(intraFinish, windowFinish)
+            if windowActive and time >= first and time_close <= finish
+                intraCandles.ingest(first, finish, windowSlot, f_tf(intraTf), time, time_close, open, high, low, close, volume, first < firstLoadedStamp, 256)
+            else if windowActive
+                cutBoundary := true
+        else
+            [subStamp, subCloseStamp, subOpen, subHigh, subLow, subClose, subVolume] = request.security_lower_tf(syminfo.tickerid, intraTf, [time, time_close, open, high, low, close, volume])
+            if array.size(subStamp) > 0
+                for i = math.max(0, array.size(subStamp) - 256) to array.size(subStamp) - 1
+                    int stamp = array.get(subStamp, i)
+                    int finish = array.get(subCloseStamp, i)
+                    [parentFirst, parentFinish, parentSlot, parentName, parentActive] = f_window(stamp, time(mainTf), time_close(mainTf))
+                    if parentActive and stamp >= parentFirst and finish <= parentFinish
+                        intraCandles.ingest(stamp, finish, parentSlot, f_tf(intraTf), stamp, finish, array.get(subOpen, i), array.get(subHigh, i), array.get(subLow, i), array.get(subClose, i), array.get(subVolume, i), false, 256)
+
+method beginFrame(Canvas canvas) =>
+    canvas.ln := 0
+    canvas.bx := 0
+    canvas.lb := 0
+
+method segment(Canvas canvas, int x1, float y1, int x2, float y2, color col, string lineStyle, int width, bool useTime=false, bool fullHeight=false) =>
+    string loc = useTime ? xloc.bar_time : xloc.bar_index
+    line id = na
+    if canvas.ln < 480 and not na(x1) and not na(x2) and not na(y1) and not na(y2)
+        if canvas.ln < array.size(canvas.lines)
+            id := array.get(canvas.lines, canvas.ln)
+            line.set_xloc(id, x1, x2, loc)
+            line.set_y1(id, y1)
+            line.set_y2(id, y2)
+            line.set_color(id, col)
+            line.set_style(id, lineStyle)
+            line.set_width(id, width)
+        else
+            id := line.new(x1, y1, x2, y2, xloc=loc, color=col, style=lineStyle, width=width)
+            array.push(canvas.lines, id)
+        line.set_extend(id, fullHeight ? extend.both : extend.none)
+        canvas.ln += 1
+    id
+
+method block(Canvas canvas, int left, float top, int right, float bottom, color fill, color border) =>
+    box id = na
+    if canvas.bx < 280 and not na(top) and not na(bottom)
+        if canvas.bx < array.size(canvas.boxes)
+            id := array.get(canvas.boxes, canvas.bx)
+            box.set_lefttop(id, left, top)
+            box.set_rightbottom(id, right, bottom)
+            box.set_bgcolor(id, fill)
+            box.set_border_color(id, border)
+        else
+            id := box.new(left, top, right, bottom, xloc=xloc.bar_index, bgcolor=fill, border_color=border, border_width=1)
+            array.push(canvas.boxes, id)
+        canvas.bx += 1
+    id
+
+method tag(Canvas canvas, int x, float y, string labelText, color col, string note, string tagStyle=label.style_label_left, string tagSize=size.tiny) =>
+    label id = na
+    if canvas.lb < 480 and not na(y)
+        if canvas.lb < array.size(canvas.labels)
+            id := array.get(canvas.labels, canvas.lb)
+            label.set_xy(id, x, y)
+            label.set_text(id, labelText)
+            label.set_textcolor(id, col)
+            label.set_style(id, tagStyle)
+            label.set_size(id, tagSize)
+            label.set_tooltip(id, note)
+        else
+            id := label.new(x, y, labelText, xloc=xloc.bar_index, style=tagStyle, color=color.new(col, 100), textcolor=col, size=tagSize, text_font_family=font.family_monospace, tooltip=note)
+            array.push(canvas.labels, id)
+        canvas.lb += 1
+    id
+
+method endFrame(Canvas canvas) =>
+    while array.size(canvas.lines) > canvas.ln
+        line.delete(array.pop(canvas.lines))
+    while array.size(canvas.boxes) > canvas.bx
+        box.delete(array.pop(canvas.boxes))
+    while array.size(canvas.labels) > canvas.lb
+        label.delete(array.pop(canvas.labels))
+
+f_at(int index) =>
+    time + (index - bar_index) * chartMs
+
+f_rangeText(Po3Candle candle) =>
+    str.tostring((candle.h - candle.l) / rangeUnit, rangeUnits == "Price" ? format.mintick : "#.##") + " " + (rangeUnits == "Price" ? syminfo.currency : str.lower(rangeUnits))
+
+f_countdown(Po3Candle candle) =>
+    int clockStamp = barstate.isrealtime ? math.max(time, timenow) : time_close
+    int seconds = math.max(0, int(math.ceil((candle.finish - clockStamp) / 1000.0)))
+    int days = int(seconds / 86400)
+    int hours = int(seconds % 86400 / 3600)
+    int minutes = int(seconds % 3600 / 60)
+    int secs = seconds % 60
+    (days > 0 ? str.tostring(days) + "d " : "") + str.tostring(hours, "00") + ":" + str.tostring(minutes, "00") + ":" + str.tostring(secs, "00")
+
+f_tooltip(Po3Candle candle) =>
+    candle.name + " · " + str.format_time(candle.first, "dd MMM yyyy HH:mm", zone) + "\nO " + str.tostring(candle.o, format.mintick) + "\nH " + str.tostring(candle.h, format.mintick) + "\nL " + str.tostring(candle.l, format.mintick) + "\nC " + str.tostring(candle.c, format.mintick) + "\nRange " + f_rangeText(candle) + "\nVolume " + (candle.missingVolume ? "Unavailable / partial" : str.tostring(candle.v, format.volume)) + (candle.partial ? "\nFirst period starts before loaded data" : "")
+
+f_sessionColor(Po3Candle candle, bool bullish) =>
+    candle.slot == 1 ? (bullish ? s1Bull : s1Bear) : candle.slot == 2 ? (bullish ? s2Bull : s2Bear) : (bullish ? s3Bull : s3Bear)
+
+method paintCandle(Canvas canvas, Po3Candle candle, int center, int width, bool isIntra, bool isWeekly, float textGap) =>
+    int left = center - int(width / 2)
+    int right = center + int(width / 2)
+    bool bullish = candle.c >= candle.o
+    bool sessionPalette = mode == "Session" and not isIntra and not isWeekly
+    color bodyCol = sessionPalette ? f_sessionColor(candle, bullish) : bullish ? bullBody : bearBody
+    color borderCol = bullish ? bullBorder : bearBorder
+    color wickCol = bullish ? bullWick : bearWick
+    color barCol = sessionPalette ? bodyCol : bullish ? bullBar : bearBar
+    if barStyle == "Bar"
+        canvas.segment(center, candle.l, center, candle.h, barCol, line.style_solid, wickWidth)
+        canvas.segment(left, candle.o, center, candle.o, barCol, line.style_solid, wickWidth)
+        canvas.segment(center, candle.c, right, candle.c, barCol, line.style_solid, wickWidth)
+    else
+        canvas.segment(center, candle.l, center, candle.h, wickCol, line.style_solid, wickWidth)
+        if math.abs(candle.c - candle.o) < syminfo.mintick * 0.1
+            canvas.segment(left, candle.o, right, candle.o, borderCol, line.style_solid, 1)
+        else
+            canvas.block(left, math.max(candle.o, candle.c), right, math.min(candle.o, candle.c), bodyCol, sessionPalette ? bodyCol : borderCol)
+    string note = f_tooltip(candle)
+    canvas.tag(left, candle.o, " ", color.new(infoColor, 100), note, label.style_none, size.small)
+    canvas.tag(right, candle.c, " ", color.new(infoColor, 100), note, label.style_none, size.small)
+    canvas.tag(center, candle.h, " ", color.new(infoColor, 100), note, label.style_none, size.small)
+    canvas.tag(center, candle.l, " ", color.new(infoColor, 100), note, label.style_none, size.small)
+    bool visibleTime = isIntra ? intraTime : showTime
+    if visibleTime
+        string fmt = (isIntra ? intraTimeFormat : timeFormat) == "24h" ? "HH:mm" : "h:mm a"
+        string stampText = str.format_time(candle.first, fmt, zone)
+        if not isIntra and (weeklyProfile or mainSeconds >= 86400 or mode == "Day of the week")
+            stampText := isWeekly ? "1W" : str.format_time(mode == "Timeframe" and not nyMidnight ? candle.finish - 1 : candle.first, "EEE", zone)
+        canvas.tag(center, candle.l - textGap, stampText, isIntra ? intraTimeColor : timeColor, note, label.style_label_up, f_size(labelSize))
+
+method pastProjection(Canvas canvas, Po3Candle candle) =>
+    int endStamp = math.min(candle.finish, candle.last)
+    if pastTime
+        canvas.segment(candle.first, candle.l, candle.first, math.max(candle.h, candle.l + syminfo.mintick), pastTimeColor, f_style(pastTimeStyle), pastTimeWidth, true, true)
+        canvas.segment(endStamp, candle.l, endStamp, math.max(candle.h, candle.l + syminfo.mintick), pastTimeColor, f_style(pastTimeStyle), pastTimeWidth, true, true)
+    if pastOpen
+        canvas.segment(candle.first, candle.o, endStamp, candle.o, pastOpenColor, f_style(pastOpenStyle), pastOpenWidth, true)
+    if pastHL
+        canvas.segment(candle.hiStamp, candle.h, endStamp, candle.h, pastHLColor, f_style(pastHLStyle), pastHLWidth, true)
+        canvas.segment(candle.loStamp, candle.l, endStamp, candle.l, pastHLColor, f_style(pastHLStyle), pastHLWidth, true)
+    if pastEq
+        float eq = eqType == "Wick" ? math.avg(candle.h, candle.l) : math.avg(candle.o, candle.c)
+        canvas.segment(candle.first, eq, endStamp, eq, pastEqColor, f_style(pastEqStyle), pastEqWidth, true)
+
+method liveProjection(Canvas canvas, Po3Candle candle, int center, int width) =>
+    int endStamp = f_at(center)
+    if liveOpen
+        canvas.segment(candle.first, candle.o, endStamp, candle.o, liveOpenColor, f_style(liveOpenStyle), liveOpenWidth, true)
+    if liveHL
+        canvas.segment(candle.hiStamp, candle.h, endStamp, candle.h, liveHLColor, f_style(liveHLStyle), liveHLWidth, true)
+        canvas.segment(candle.loStamp, candle.l, endStamp, candle.l, liveHLColor, f_style(liveHLStyle), liveHLWidth, true)
+    if livePrices
+        array<float> levels = array.from(candle.o, candle.h, candle.l, candle.c)
+        array<string> names = array.from("Open", "High", "Low", "Close")
+        for i = 0 to 3
+            float price = array.get(levels, i)
+            canvas.tag(center + int(width / 2) + 3, price, str.tostring(price, format.mintick), priceColor, array.get(names, i) + "\n" + f_tooltip(candle), label.style_label_left, f_size(labelSize))
+
+f_volumeMa(array<Po3Candle> candles, int index) =>
+    float sum = 0
+    int count = 0
+    int first = math.max(0, index - volumeLength + 1)
+    for i = first to index
+        Po3Candle candle = array.get(candles, i)
+        if not candle.missingVolume
+            sum += candle.v
+            count += 1
+    count == volumeLength ? sum / count : na
+
+method volumeBars(Canvas canvas, array<Po3Candle> candles, array<int> indexes, array<int> centers, int width, float bandLow, float bandHigh) =>
+    float maximum = 0
+    for index in indexes
+        Po3Candle candle = array.get(candles, index)
+        if not candle.missingVolume
+            maximum := math.max(maximum, candle.v)
+        if showVolumeMa
+            maximum := math.max(maximum, nz(f_volumeMa(candles, index)))
+    float span = math.max(syminfo.mintick * 10, bandHigh - bandLow)
+    float height = span * volumeHeight / 100.0
+    float base = volumePosition == "Below" ? bandLow - span * volumeGap / 100.0 : bandHigh + span * volumeGap / 100.0
+    float direction = volumePosition == "Below" ? 1.0 : -1.0
+    if volumePosition == "Below"
+        base -= height
+    else
+        base += height
+    float lastMaPrice = na
+    int lastMaX = na
+    if maximum > 0
+        for i = 0 to array.size(indexes) - 1
+            int index = array.get(indexes, i)
+            int center = array.get(centers, i)
+            Po3Candle candle = array.get(candles, index)
+            if not candle.missingVolume
+                float endPrice = base + direction * candle.v / maximum * height
+                color col = candle.c >= candle.o ? bullVolume : bearVolume
+                canvas.block(center - int(width / 2), math.max(base, endPrice), center + int(width / 2), math.min(base, endPrice), col, color.new(col, 100))
+            float average = f_volumeMa(candles, index)
+            if showVolumeMa and not na(average)
+                float maPrice = base + direction * average / maximum * height
+                if not na(lastMaPrice)
+                    canvas.segment(lastMaX, lastMaPrice, center, maPrice, volumeMaColor, line.style_solid, 1)
+                lastMaPrice := maPrice
+                lastMaX := center
+
+f_title(Po3Candle candle) =>
+    candle.name + " " + str.upper(barStyle) + " PO3"
+
+method onChartInfo(Canvas canvas, Po3Candle candle, int x, float y, string prefix) =>
+    string notice = infoTimeframe ? prefix + f_title(candle) : prefix
+    notice += infoCountdown ? (notice == "" ? "" : "\n") + f_countdown(candle) : ""
+    notice += infoRange ? (notice == "" ? "" : "\n") + f_rangeText(candle) : ""
+    canvas.tag(x, y, notice, infoColor, f_tooltip(candle), label.style_label_left, f_size(infoSize))
+
+f_infoSection(table panel, int row, Po3Candle candle, string prefix) =>
+    int next = row
+    if infoTimeframe
+        table.cell(panel, 0, next, prefix + f_title(candle), text_color=infoColor, bgcolor=infoBg, text_size=f_size(infoSize), text_font_family=font.family_monospace)
+        next += 1
+    if infoCountdown
+        string timerSize = infoSize == "Tiny" ? size.small : infoSize == "Small" ? size.normal : infoSize == "Normal" ? size.large : size.huge
+        table.cell(panel, 0, next, f_countdown(candle), text_color=infoColor, bgcolor=infoBg, text_size=timerSize, text_font_family=font.family_monospace)
+        next += 1
+    if infoRange
+        table.cell(panel, 0, next, f_rangeText(candle), text_color=infoColor, bgcolor=infoBg, text_size=f_size(infoSize), text_font_family=font.family_monospace)
+        next += 1
+    next
+
+var Canvas canvas = Canvas.new(lines=array.new<line>(), boxes=array.new<box>(), labels=array.new<label>())
+var table info = table.new(f_position(infoLocation), 1, 12, bgcolor=infoBg, frame_color=infoFrame, frame_width=1, border_color=infoFrame, border_width=1)
+var table warning = table.new(position.top_center, 1, 1)
+
+if barstate.islast
+    canvas.beginFrame()
+    table.clear(info, 0, 0, 0, 11)
+    table.clear(warning, 0, 0, 0, 0)
+    table.set_frame_width(info, 0)
+    table.set_border_width(info, 0)
+    string issue = not chart.is_standard ? "Use standard time-based candles" : not validMain ? (mode == "Day of the week" and daysOverlap ? "Weekday groups overlap" : "Use a lower, aligned chart timeframe") : not validIntra ? "Intra timeframe must be below PO3 timeframe" : ""
+    if issue == "" and array.size(mainCandles) > 0
+        int firstMain = math.max(0, array.size(mainCandles) - candleCount)
+        int mainCount = array.size(mainCandles) - firstMain
+        Po3Candle current = array.last(mainCandles)
+        array<int> intraIndexes = array.new<int>()
+        if showIntra and array.size(intraCandles) > 0
+            for i = 0 to array.size(intraCandles) - 1
+                Po3Candle candle = array.get(intraCandles, i)
+                if candle.first >= current.key and candle.first < current.finish and candle.slot == current.slot
+                    array.push(intraIndexes, i)
+            while array.size(intraIndexes) > maxIntra
+                array.shift(intraIndexes)
+        int intraCount = array.size(intraIndexes)
+        int mainWidth = f_width(candleSize)
+        int subWidth = f_width(intraSize)
+        int weekWidth = f_width(weeklySize)
+        int base = math.max(1 - bar_index, candleOffset)
+        int naturalMain = hidePo3 ? 0 : mainCount * (mainWidth + candleGap)
+        int naturalIntra = intraCount > 0 ? intraCount * (subWidth + 1) + intraGap : 0
+        int naturalWeek = weeklyProfile and not hidePo3 ? weekWidth + weeklyOffset + 2 : 0
+        int total = naturalMain + naturalIntra + naturalWeek + 8
+        float fit = math.min(1.0, (480.0 - base) / math.max(1, total))
+        int mainStep = math.max(2, int(math.floor((mainWidth + candleGap) * fit)))
+        int subStep = math.max(2, int(math.floor((subWidth + 1) * fit)))
+        mainWidth := math.max(2, math.min(mainWidth, mainStep - 1))
+        subWidth := math.max(2, math.min(subWidth, subStep - 1))
+        int subSpan = intraCount > 0 ? intraCount * subStep + int(intraGap * fit) : 0
+        int mainStart = base + (intraSide == "Left" ? subSpan : 0)
+        int mainSpan = hidePo3 ? 0 : mainCount * mainStep
+        int subStart = intraSide == "Left" ? base : mainStart + mainSpan + int(intraGap * fit)
+        int currentX = bar_index + mainStart + (hidePo3 ? 0 : (mainCount - 1) * mainStep + int(mainWidth / 2))
+        int lastX = bar_index + math.max(mainStart + mainSpan, intraCount > 0 ? subStart + intraCount * subStep : mainStart + mainSpan)
+        int weekX = math.min(bar_index + 490 - int(weekWidth / 2), lastX + int(weeklyOffset * fit) + int(weekWidth / 2) + 2)
+        float hi = current.h
+        float lo = current.l
+        for i = firstMain to array.size(mainCandles) - 1
+            Po3Candle candle = array.get(mainCandles, i)
+            hi := math.max(hi, candle.h)
+            lo := math.min(lo, candle.l)
+        if weeklyProfile and array.size(weeklyCandles) > 0
+            Po3Candle week = array.last(weeklyCandles)
+            hi := math.max(hi, week.h)
+            lo := math.min(lo, week.l)
+        float textGap = math.max(syminfo.mintick * 5, (hi - lo) * 0.025)
+        array<int> mainIndexes = array.new<int>()
+        array<int> mainCenters = array.new<int>()
+        array<int> subCenters = array.new<int>()
+        for i = firstMain to array.size(mainCandles) - 1
+            Po3Candle candle = array.get(mainCandles, i)
+            bool latest = i == array.size(mainCandles) - 1
+            int center = bar_index + mainStart + (i - firstMain) * mainStep + int(mainWidth / 2)
+            array.push(mainIndexes, i)
+            array.push(mainCenters, center)
+            if not latest
+                canvas.pastProjection(candle)
+                if extendOpens
+                    canvas.segment(candle.first, candle.o, f_at(currentX + 3), candle.o, extendedColor, f_style(extendedStyle), 1, true)
+                    canvas.tag(currentX + 4, candle.o, str.format_time(mode == "Timeframe" and mainSeconds >= 86400 and not nyMidnight ? candle.finish - 1 : candle.first, "EEE", zone), extendedColor, "Previous PO3 open", label.style_label_left, f_size(labelSize))
+            if sessionGaps and mode != "Timeframe" and i > firstMain and not hidePo3
+                Po3Candle previous = array.get(mainCandles, i - 1)
+                float oldPrice = gapType == "Close to open" ? previous.c : previous.o
+                color col = candle.o >= oldPrice ? gapUpColor : gapDownColor
+                canvas.block(center - mainStep, math.max(oldPrice, candle.o), center, math.min(oldPrice, candle.o), col, color.new(col, 100))
+            if not hidePo3
+                canvas.paintCandle(candle, center, mainWidth, false, false, textGap)
+        canvas.liveProjection(current, currentX, mainWidth)
+        if intraCount > 0
+            for i = 0 to intraCount - 1
+                Po3Candle candle = array.get(intraCandles, array.get(intraIndexes, i))
+                int center = bar_index + subStart + i * subStep + int(subWidth / 2)
+                array.push(subCenters, center)
+                canvas.paintCandle(candle, center, subWidth, true, false, textGap)
+            if intraOpen
+                Po3Candle sub = array.get(intraCandles, array.last(intraIndexes))
+                canvas.segment(sub.first, sub.o, f_at(array.last(subCenters) + 3), sub.o, intraOpenColor, f_style(intraOpenStyle), intraOpenWidth, true)
+        if weeklyProfile and array.size(weeklyCandles) > 0
+            Po3Candle week = array.last(weeklyCandles)
+            if not hidePo3
+                canvas.paintCandle(week, weekX, weekWidth, false, true, textGap)
+            if weeklyOpen
+                canvas.segment(week.first, week.o, f_at(weekX + 3), week.o, weeklyOpenColor, f_style(weeklyOpenStyle), weeklyOpenWidth, true)
+        if showRange
+            int count = math.min(array.size(mainCandles), syncRange ? candleCount : rangeCount)
+            float rangeHigh = na
+            float rangeLow = na
+            int first = array.get(mainCandles, array.size(mainCandles) - count).first
+            for i = array.size(mainCandles) - count to array.size(mainCandles) - 1
+                Po3Candle candle = array.get(mainCandles, i)
+                rangeHigh := na(rangeHigh) ? candle.h : math.max(rangeHigh, candle.h)
+                rangeLow := na(rangeLow) ? candle.l : math.min(rangeLow, candle.l)
+                first := math.min(first, candle.first)
+            array<float> fractions = array.from(1.0, 0.75, 0.5, 0.25, 0.0)
+            array<string> names = array.from("DRH", "DR75", "DREQ", "DR25", "DRL")
+            for i = 0 to 4
+                float value = rangeLow + (rangeHigh - rangeLow) * array.get(fractions, i)
+                color col = i == 0 ? rangeHighColor : i == 4 ? rangeLowColor : i == 2 ? rangeEqColor : rangeQuarterColor
+                string lineStyle = i == 0 ? rangeHighStyle : i == 4 ? rangeLowStyle : i == 2 ? rangeEqStyle : rangeQuarterStyle
+                canvas.segment(first, value, f_at(currentX + 3), value, col, f_style(lineStyle), rangeWidth, true)
+                if rangeLabels
+                    canvas.tag(currentX + 4, value, current.name + " " + array.get(names, i), col, "PO3 dealing range", label.style_label_left, f_size(labelSize))
+        if showVolume and not hidePo3
+            canvas.volumeBars(mainCandles, mainIndexes, mainCenters, mainWidth, lo, hi)
+        if showIntraVolume and intraCount > 0
+            canvas.volumeBars(intraCandles, intraIndexes, subCenters, subWidth, lo, hi)
+        if showInfo
+            if infoMode == "Table"
+                table.set_frame_width(info, 1)
+                table.set_border_width(info, 1)
+                int row = f_infoSection(info, 0, current, "")
+                if intraCount > 0
+                    Po3Candle sub = array.get(intraCandles, array.last(intraIndexes))
+                    row := f_infoSection(info, row, sub, "INTRA ")
+                if weeklyProfile and array.size(weeklyCandles) > 0
+                    row := f_infoSection(info, row, array.last(weeklyCandles), "WEEKLY ")
+            else
+                canvas.onChartInfo(current, currentX + int(mainWidth / 2) + 6, current.l - textGap * 3, "")
+                if intraCount > 0
+                    Po3Candle sub = array.get(intraCandles, array.last(intraIndexes))
+                    canvas.onChartInfo(sub, array.last(subCenters) + int(subWidth / 2) + 6, sub.l - textGap * 3, "INTRA ")
+                if weeklyProfile and array.size(weeklyCandles) > 0
+                    Po3Candle week = array.last(weeklyCandles)
+                    canvas.onChartInfo(week, weekX + int(weekWidth / 2) + 6, week.l - textGap * 3, "WEEKLY ")
+        if cutBoundary
+            issue := "Some chart candles cross PO3 boundaries; use a smaller aligned chart timeframe"
+        else if current.partial
+            issue := "First PO3 period is incomplete in loaded chart history"
+        else if showIntra and intraSeconds < chartSeconds and intraCount == 0
+            issue := "No lower-timeframe history available for this PO3 period"
+    else if issue == ""
+        issue := "Waiting for an eligible PO3 period"
+    if issue != ""
+        table.cell(warning, 0, 0, issue, text_color=chart.fg_color, bgcolor=color.new(chart.bg_color, 15), text_size=size.small, text_font_family=font.family_monospace)
+    canvas.endFrame()

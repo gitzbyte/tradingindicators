@@ -1,0 +1,1054 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("PSwingPlus", shorttitle = "PSwingPlus | @arleay", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 300, max_bars_back = 1000, dynamic_requests = true)
+
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+const string TZ = "America/New_York"
+
+const string G_MODEL = "01. Model"
+const string G_ENTRY = "02. Entry"
+const string G_FILT = "03. Filtered"
+const string G_RISK = "04. Risk"
+const string G_STYLE = "05. Look"
+const string G_LAYERS = "06. Layers"
+const string G_FVG = "07. iFVG box"
+const string G_TRADE = "08. Trade lines"
+const string G_PANEL = "09. Panel"
+
+string iPreset = input.string("Core", "Rules", options = ["Core", "Filtered"], group = G_MODEL, tooltip = "Core: a key level tap after the open, then a gap inversion inside the entry window. Filtered: also needs the checks in group 03.")
+string iMode = input.string("Minimal", "Display", options = ["Minimal", "Full"], group = G_MODEL, tooltip = "Minimal: today's premarket range, the nearest key levels, armed gaps, the pending setup and trades. Full: more levels per side, earlier sessions and swing levels of every enabled timeframe.")
+string iPm = input.session("0900-0930", "Premarket range (New York)", group = G_MODEL, tooltip = "the quiet stretch before the open that the range is measured over.")
+string iWin = input.session("0930-0950", "Entry window (New York)", group = G_MODEL, tooltip = "entries only print inside this window. key level taps, gaps and the leg are tracked from the 09:30 open.")
+bool iG5 = input.bool(true, "5m gaps", inline = "g1", group = G_MODEL)
+bool iG15 = input.bool(true, "15m gaps", inline = "g1", group = G_MODEL)
+bool iG60 = input.bool(true, "1H gaps", inline = "g2", group = G_MODEL)
+bool iG240 = input.bool(true, "4H gaps", inline = "g2", group = G_MODEL, tooltip = "unfilled fair value gaps of closed bars on these timeframes. a gap ends when a chart bar closes through it.")
+bool iS5 = input.bool(true, "5m swings", inline = "s1", group = G_MODEL)
+bool iS60 = input.bool(true, "1H swings", inline = "s1", group = G_MODEL, tooltip = "three bar swing highs and lows of closed bars. a swing ends when price trades through it.")
+
+int iGapMin = input.int(0, "Min chart gap (ticks)", minval = 0, group = G_ENTRY, tooltip = "smallest fair value gap on the chart timeframe that can be armed. 0 is off.")
+bool iLegGap = input.bool(true, "Gap inside the opening leg", group = G_ENTRY, tooltip = "the gap must form at the extreme of the opening move, within one bar of it.")
+int iExtra = input.int(0, "Extra confirm candles", minval = 0, maxval = 2, group = G_ENTRY, tooltip = "bars that must keep closing past the gap after the inversion before entering. the last one must close beyond the inversion close. 0 enters on the inversion close.")
+int iMaxDay = input.int(2, "Max trades a day (0 is off)", minval = 0, maxval = 10, group = G_ENTRY, tooltip = "a confirmed setup past this count is not traded and is counted in the Blocked row.")
+int iMaxOpen = input.int(1, "Max open trades", minval = 1, maxval = 5, group = G_ENTRY, tooltip = "a confirmed setup that finds this many trades open is not traded and is counted in the Blocked row.")
+
+bool iFBias = input.bool(true, "1H bias agrees", group = G_FILT, tooltip = "last closed 1H bar against its EMA. longs need it above, shorts below.")
+int iBiasLen = input.int(50, "1H EMA length", minval = 5, maxval = 200, group = G_FILT)
+bool iFPm = input.bool(true, "Compact premarket", group = G_FILT, tooltip = "premarket range no wider than the multiple below of the 15m ATR.")
+float iPmMax = input.float(2.5, "Max premarket range (x 15m ATR)", minval = 0.5, step = 0.5, group = G_FILT)
+bool iFSweep = input.bool(true, "Premarket sweep first", group = G_FILT, tooltip = "longs need the premarket low taken after the open, shorts the high.")
+bool iFDisp = input.bool(true, "Strong inversion candle", group = G_FILT, tooltip = "inversion bar body at least the ATR multiple and at least the percent of its range.")
+float iDisp = input.float(1.0, "Min body (x ATR)", minval = 0.0, step = 0.1, group = G_FILT)
+int iBodyPct = input.int(50, "Min body (% of range)", minval = 0, maxval = 100, group = G_FILT)
+bool iFLeg = input.bool(true, "Clean opening leg", group = G_FILT, tooltip = "net travel of the leg divided by the summed bar ranges since the open.")
+float iEff = input.float(0.35, "Min leg efficiency", minval = 0.0, maxval = 1.0, step = 0.05, group = G_FILT)
+
+int iStopBuf = input.int(2, "Stop buffer (ticks)", minval = 0, group = G_RISK, tooltip = "added beyond the extreme of the opening leg.")
+float iMaxSl = input.float(0.0, "Max stop (price points, 0 is off)", minval = 0.0, group = G_RISK, tooltip = "a setup with a wider stop is not traded and is counted in the Blocked row.")
+string iTpMode = input.string("Level", "Target", options = ["Level", "Fixed R"], group = G_RISK, tooltip = "Level: nearest key level at least Min R away, else Fixed R. Fixed R: always the multiple below.")
+float iMinR = input.float(1.0, "Min R to a level", minval = 0.5, step = 0.5, group = G_RISK)
+float iFixedR = input.float(1.0, "Fixed R", minval = 0.5, step = 0.5, group = G_RISK)
+bool iBe = input.bool(true, "Stop to entry at the next level", group = G_RISK, tooltip = "when a key level closer than the target is reached, the stop moves to entry.")
+float iMinBeR = input.float(0.25, "Min R to the BE level", minval = 0.0, step = 0.05, group = G_RISK)
+float iRisk = input.float(300.0, "Risk per trade $", minval = 1.0, group = G_RISK)
+int iHold = input.int(11, "Close open trades at (hour, New York)", minval = 10, maxval = 16, group = G_RISK)
+
+color C_LONG = input.color(#2962FF, "Long", inline = "c1", group = G_STYLE)
+color C_SHORT = input.color(#F23645, "Short", inline = "c1", group = G_STYLE)
+color C_INK = input.color(#000000, "Lines", inline = "c2", group = G_STYLE)
+color C_BE = input.color(#FF9800, "BE", inline = "c2", group = G_STYLE)
+color C_BOX = input.color(#787B86, "Boxes", inline = "c3", group = G_STYLE)
+int iBoxTr = input.int(85, "Transparency", minval = 0, maxval = 100, inline = "c3", group = G_STYLE)
+bool iBoxBorder = input.bool(false, "Box border", group = G_STYLE)
+string iTextSize = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_STYLE)
+bool iInLabels = input.bool(true, "Labels", group = G_STYLE)
+bool iShowPrices = input.bool(false, "Prices in labels", group = G_STYLE, tooltip = "prices are always in the label tooltips.")
+
+bool iEntriesOnly = input.bool(false, "Entries only", group = G_LAYERS, tooltip = "hides ranges, gaps, swings and the table. pending setups, entries, SL, TP and alerts stay.")
+bool iInPm = input.bool(true, "Premarket range", group = G_LAYERS)
+bool iInGaps = input.bool(true, "Key gaps", group = G_LAYERS)
+bool iInSw = input.bool(true, "Swing levels", group = G_LAYERS)
+bool iInPending = input.bool(true, "Pending setup", group = G_LAYERS)
+bool iInLeg = input.bool(true, "Leg line (Full)", group = G_LAYERS)
+int iReach = input.int(120, "Level reach (bars)", minval = 20, maxval = 2000, group = G_LAYERS, tooltip = "how far back a level line starts at most.")
+int iPerSide = input.int(2, "Levels per side", minval = 1, maxval = 8, group = G_LAYERS, tooltip = "display budget for Full. Minimal shows the nearest one gap and one swing per side. every level is still tracked and can still be tapped.")
+int iDays = input.int(3, "Sessions kept", minval = 1, maxval = 10, group = G_LAYERS, tooltip = "earlier premarket ranges kept for Full display.")
+int iTradesShown = input.int(10, "Trades shown", minval = 1, maxval = 50, group = G_LAYERS)
+string iHide = input.timeframe("5", "Hide above timeframe", group = G_LAYERS)
+
+bool iInFvg = input.bool(true, "iFVG box on entries", group = G_FVG, tooltip = "the gap that was closed through to make the entry, kept with the trade.")
+color iFvgLong = input.color(#2962FF, "Long", inline = "f1", group = G_FVG)
+color iFvgShort = input.color(#F23645, "Short", inline = "f1", group = G_FVG)
+int iFvgTr = input.int(85, "Transparency", minval = 0, maxval = 100, group = G_FVG)
+bool iFvgBorder = input.bool(false, "Border", group = G_FVG)
+bool iFvgText = input.bool(false, "Text", group = G_FVG, tooltip = "writes iFVG inside the box.")
+int iFvgExt = input.int(4, "Extend after entry (bars)", minval = 0, maxval = 100, group = G_FVG, tooltip = "how far the box runs past the entry bar.")
+
+bool iSlOn = input.bool(true, "SL line", group = G_TRADE)
+bool iTpOn = input.bool(true, "TP line", group = G_TRADE)
+bool iRiskText = input.bool(true, "SL / TP text", group = G_TRADE)
+bool iOldRisk = input.bool(false, "SL / TP on closed trades", group = G_TRADE)
+bool iDelStopped = input.bool(true, "Delete stopped-out setups", group = G_TRADE, tooltip = "removes a trade that was stopped out. trades that reached the target, break-even or a time exit stay.")
+bool iSizing = input.bool(false, "Sizing on entry label", group = G_TRADE, tooltip = "off leaves just PB+ / PB-. contracts and risk stay in the tooltip.")
+
+bool iTable = input.bool(true, "Table", group = G_PANEL)
+bool iCompact = input.bool(false, "Compact table", group = G_PANEL, tooltip = "keeps setup, key level and trades today.")
+string iCorner = input.string("Top right", "Table corner", options = ["Top left", "Top right", "Bottom left", "Bottom right"], group = G_PANEL)
+
+const int CAPG = 10
+const int CAPL = 5
+const int CAPA = 8
+
+bool filt = iPreset == "Filtered"
+bool full = iMode == "Full"
+bool showCtx = not iEntriesOnly
+
+float chartSec = timeframe.in_seconds()
+bool chartOk = chartSec >= 15 and chartSec <= timeframe.in_seconds(iHide)
+int barMs = chartOk ? int(chartSec) * 1000 : 60000
+
+int yr = year(time, TZ)
+int mo = month(time, TZ)
+int dy = dayofmonth(time, TZ)
+int dayKey = yr * 10000 + mo * 100 + dy
+int openT = timestamp(TZ, yr, mo, dy, 9, 30)
+string winEndS = str.substring(iWin, 5, 9)
+int winEndT = timestamp(TZ, yr, mo, dy, int(str.tonumber(str.substring(winEndS, 0, 2))), int(str.tonumber(str.substring(winEndS, 2, 4))))
+int holdT = timestamp(TZ, yr, mo, dy, iHold, 0)
+bool inPm = not na(time(timeframe.period, iPm, TZ))
+bool inWin = not na(time(timeframe.period, iWin, TZ))
+bool newDay = dayKey != nz(dayKey[1])
+
+type Day
+    int openT
+    int winEndT
+    int pmT0
+    float pmHi
+    float pmLo
+    float openPx
+    int swHiT
+    int swLoT
+    float rHi
+    int rHiT
+    int rHiIdx
+    float rLo
+    int rLoT
+    int rLoIdx
+    float hiBL
+    int hiBLT
+    float cumAtLow
+    float loBH
+    int loBHT
+    float cumAtHigh
+    float cum = 0.0
+    int trades = 0
+
+type Gap
+    int tf
+    bool bull
+    float top
+    float bot
+    int t0
+    bool dead = false
+    bool keyed = false
+    bool used = false
+
+type Lvl
+    int tf
+    bool isHigh
+    float px
+    int t0
+
+type Key
+    int dir
+    string name
+    float px
+    int t
+    Gap gap
+
+type Arm
+    int dir
+    float top
+    float bot
+    int t0
+    bool used = false
+
+type Pend
+    int dir
+    float gTop
+    float gBot
+    int gT0
+    float invClose
+    float body
+    float rng
+    int wait
+    bool fresh = true
+    string keyTxt
+
+type Trade
+    int dir
+    float entry
+    float sl
+    float tp
+    float beTrig
+    float risk
+    int t0
+    int holdT
+    int state = 0
+    int x2
+    float rExit
+    string sig
+    string tip
+    int contracts = 0
+    line ln
+    line slLn
+    line tpLn
+    line beLn
+    line legLn
+    box gapBx
+    label tag
+    label slTag
+    label tpTag
+    label beTag
+
+var Day D = Day.new()
+Gap noGap = na
+var array<Day> days = array.new<Day>()
+var array<Gap> gaps = array.new<Gap>()
+var array<Lvl> lvls = array.new<Lvl>()
+var array<Key> keys = array.new<Key>()
+var array<Arm> arms = array.new<Arm>()
+var array<Pend> pends = array.new<Pend>()
+var array<Trade> trades = array.new<Trade>()
+var array<box> ctxBoxes = array.new_box()
+var array<line> ctxLines = array.new_line()
+var array<label> ctxLabels = array.new_label()
+var int wins = 0
+var int losses = 0
+var int bes = 0
+var int blocked = 0
+var float rSum = 0.0
+var string blockedTxt = "none"
+
+float atrV = ta.atr(14)
+float low2 = low[2]
+float high2 = high[2]
+int time2 = time[2]
+float close1 = close[1]
+
+f_htf(string tf) =>
+    request.security(syminfo.tickerid, tf, [time[1], time[2], time[3], high[1], high[2], high[3], low[1], low[2], low[3]], lookahead = barmerge.lookahead_on)
+
+[tA1, tA2, tA3, hA1, hA2, hA3, lA1, lA2, lA3] = f_htf("5")
+[tB1, tB2, tB3, hB1, hB2, hB3, lB1, lB2, lB3] = f_htf("15")
+[tC1, tC2, tC3, hC1, hC2, hC3, lC1, lC2, lC3] = f_htf("60")
+[tD1, tD2, tD3, hD1, hD2, hD3, lD1, lD2, lD3] = f_htf("240")
+bool nA = tA1 != tA1[1]
+bool nB = tB1 != tB1[1]
+bool nC = tC1 != tC1[1]
+bool nD = tD1 != tD1[1]
+
+[b1c, b1e] = request.security(syminfo.tickerid, "60", [close[1], ta.ema(close, iBiasLen)[1]], lookahead = barmerge.lookahead_on)
+float atr15 = request.security(syminfo.tickerid, "15", ta.atr(14)[1], lookahead = barmerge.lookahead_on)
+int bias = b1c > b1e ? 1 : -1
+
+f_size() =>
+    switch iTextSize
+        "Tiny" => size.tiny
+        "Normal" => size.normal
+        "Large" => size.large
+        "Huge" => size.huge
+        => size.small
+
+f_pos(string s) =>
+    s == "Top left" ? position.top_left : s == "Top right" ? position.top_right : s == "Bottom left" ? position.bottom_left : position.bottom_right
+
+f_tfName(int i) =>
+    i == 0 ? "5m" : i == 1 ? "15m" : i == 2 ? "1H" : "4H"
+
+f_px(float p) =>
+    str.tostring(p, format.mintick)
+
+f_tag(int x, float y, string s, color c, string tip) =>
+    label.new(x, y, s, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = f_size(), text_font_family = font.family_monospace, tooltip = tip)
+
+f_free(array<float> a, float y, float gap) =>
+    bool ok = true
+    int n = array.size(a)
+    if n > 0
+        for i = 0 to n - 1
+            if math.abs(array.get(a, i) - y) < gap
+                ok := false
+    if ok
+        array.push(a, y)
+    ok
+
+f_clearBoxes(array<box> a) =>
+    while array.size(a) > 0
+        box.delete(array.pop(a))
+    0
+
+f_clearLines(array<line> a) =>
+    while array.size(a) > 0
+        line.delete(array.pop(a))
+    0
+
+f_clearLabels(array<label> a) =>
+    while array.size(a) > 0
+        label.delete(array.pop(a))
+    0
+
+f_capGaps(int ti) =>
+    int c = 0
+    int oldest = -1
+    int n = array.size(gaps)
+    if n > 0
+        for i = 0 to n - 1
+            Gap g = array.get(gaps, i)
+            if g.tf == ti
+                c += 1
+                if oldest < 0
+                    oldest := i
+    if c > CAPG and oldest >= 0
+        array.remove(gaps, oldest)
+    0
+
+f_capLvls(int ti, bool isHigh) =>
+    int c = 0
+    int oldest = -1
+    int n = array.size(lvls)
+    if n > 0
+        for i = 0 to n - 1
+            Lvl lv = array.get(lvls, i)
+            if lv.tf == ti and lv.isHigh == isHigh
+                c += 1
+                if oldest < 0
+                    oldest := i
+    if c > CAPL and oldest >= 0
+        array.remove(lvls, oldest)
+    0
+
+f_ingest(int ti, float h1, float h2, float h3, float l1, float l2, float l3, int t2, int t3) =>
+    bool gOn = ti == 0 ? iG5 : ti == 1 ? iG15 : ti == 2 ? iG60 : iG240
+    bool sOn = ti == 0 ? iS5 : ti == 2 ? iS60 : false
+    if gOn
+        if l1 > h3
+            array.push(gaps, Gap.new(tf = ti, bull = true, top = l1, bot = h3, t0 = t3))
+            f_capGaps(ti)
+        if h1 < l3
+            array.push(gaps, Gap.new(tf = ti, bull = false, top = l3, bot = h1, t0 = t3))
+            f_capGaps(ti)
+    if sOn
+        if h2 > h1 and h2 > h3
+            array.push(lvls, Lvl.new(tf = ti, isHigh = true, px = h2, t0 = t2))
+            f_capLvls(ti, true)
+        if l2 < l1 and l2 < l3
+            array.push(lvls, Lvl.new(tf = ti, isHigh = false, px = l2, t0 = t2))
+            f_capLvls(ti, false)
+    0
+
+f_addKey(int dir, string name, float px, Gap g) =>
+    array.push(keys, Key.new(dir = dir, name = name, px = px, t = time, gap = g))
+    0
+
+f_targets(bool bull, float entry, float risk) =>
+    array<float> cp = array.new_float()
+    array<string> cn = array.new_string()
+    int nG = array.size(gaps)
+    if nG > 0
+        for i = 0 to nG - 1
+            Gap g = array.get(gaps, i)
+            float edge = bull ? g.bot : g.top
+            if (bull ? edge > entry : edge < entry)
+                array.push(cp, edge)
+                array.push(cn, f_tfName(g.tf) + " FVG")
+    int nL = array.size(lvls)
+    if nL > 0
+        for i = 0 to nL - 1
+            Lvl lv = array.get(lvls, i)
+            if (bull ? (lv.isHigh and lv.px > entry) : (not lv.isHigh and lv.px < entry))
+                array.push(cp, lv.px)
+                array.push(cn, f_tfName(lv.tf) + (lv.isHigh ? " high" : " low"))
+    float tpPx = na
+    float tpD = na
+    string tpN = ""
+    float bePx = na
+    float beD = na
+    string beN = ""
+    int n = array.size(cp)
+    if n > 0 and iTpMode == "Level"
+        for i = 0 to n - 1
+            float d = math.abs(array.get(cp, i) - entry)
+            if d >= iMinR * risk and (na(tpD) or d < tpD)
+                tpD := d
+                tpPx := array.get(cp, i)
+                tpN := array.get(cn, i)
+    if na(tpPx)
+        tpD := iFixedR * risk
+        tpPx := bull ? entry + tpD : entry - tpD
+        tpN := "fixed R"
+    if iBe and n > 0
+        for i = 0 to n - 1
+            float d = math.abs(array.get(cp, i) - entry)
+            if d >= iMinBeR * risk and d < tpD and (na(beD) or d < beD)
+                beD := d
+                bePx := array.get(cp, i)
+                beN := array.get(cn, i)
+    [tpPx, tpN, bePx, beN]
+
+f_gate(bool bull, float body, float rng) =>
+    string r = ""
+    if filt
+        float legN = bull ? D.hiBL - D.rLo : D.rHi - D.loBH
+        float legS = bull ? D.cumAtLow : D.cumAtHigh
+        float eff = legS > 0 ? legN / legS : 0.0
+        if iFBias and (bull ? bias != 1 : bias != -1)
+            r := "1H bias against"
+        else if iFPm and (na(D.pmHi) or D.pmHi - D.pmLo > iPmMax * atr15)
+            r := "premarket range wide"
+        else if iFSweep and (bull ? na(D.swLoT) : na(D.swHiT))
+            r := "no premarket sweep"
+        else if iFDisp and (body < iDisp * atrV or body < iBodyPct / 100.0 * rng)
+            r := "weak inversion candle"
+        else if iFLeg and eff < iEff
+            r := "choppy leg"
+    r
+
+f_openTrade(int dir, float entry, float sl, float tp, string tpName, float bePx, string beName, float risk, int contracts, string tip, int legT, float legPx, int extT, float extPx, int gT0, float gTop, float gBot) =>
+    Trade t = Trade.new()
+    t.dir := dir
+    t.entry := entry
+    t.sl := sl
+    t.tp := tp
+    t.beTrig := bePx
+    t.risk := risk
+    t.t0 := time
+    t.holdT := holdT
+    t.contracts := contracts
+    t.tip := tip
+    t.x2 := time + 4 * barMs
+    t.sig := dir == 1 ? "PB+" : "PB-"
+    color c = dir == 1 ? C_LONG : C_SHORT
+    t.ln := line.new(time, entry, t.x2, entry, xloc = xloc.bar_time, color = c, style = line.style_solid, width = 2)
+    if iInLabels
+        t.tag := f_tag(t.x2, entry, t.sig + (iSizing ? " " + str.tostring(contracts) + " contracts = $" + str.tostring(math.round(contracts * risk * syminfo.pointvalue)) : ""), c, tip)
+    if iInFvg
+        color fc = dir == 1 ? iFvgLong : iFvgShort
+        t.gapBx := box.new(gT0, gTop, time + iFvgExt * barMs, gBot, xloc = xloc.bar_time, border_color = iFvgBorder ? color.new(fc, 30) : color.new(fc, 100), border_width = 1, bgcolor = color.new(fc, iFvgTr), text = iFvgText ? "iFVG" : "", text_color = fc, text_size = size.tiny, text_halign = text.align_left, text_valign = text.align_top, text_font_family = font.family_monospace)
+    if iInLeg and full
+        t.legLn := line.new(legT, legPx, extT, extPx, xloc = xloc.bar_time, color = color.new(C_INK, 40), style = line.style_dotted, width = 1)
+    if iSlOn
+        t.slLn := line.new(time, sl, t.x2, sl, xloc = xloc.bar_time, color = C_INK, style = line.style_dotted, width = 1)
+        if iRiskText and iInLabels
+            t.slTag := f_tag(t.x2, sl, "SL" + (iShowPrices ? " " + f_px(sl) : ""), C_INK, "stop " + f_px(sl))
+    if iTpOn
+        t.tpLn := line.new(time, tp, t.x2, tp, xloc = xloc.bar_time, color = C_INK, style = line.style_dotted, width = 1)
+        if iRiskText and iInLabels
+            t.tpTag := f_tag(t.x2, tp, "TP " + str.tostring(math.abs(tp - entry) / risk, "#.#") + "R · " + tpName + (iShowPrices ? " " + f_px(tp) : ""), C_INK, "target " + f_px(tp))
+    if not na(bePx)
+        t.beLn := line.new(time, bePx, t.x2, bePx, xloc = xloc.bar_time, color = color.new(C_BE, 40), style = line.style_dotted, width = 1)
+        if iRiskText and iInLabels
+            t.beTag := f_tag(t.x2, bePx, "BE at " + beName + (iShowPrices ? " " + f_px(bePx) : ""), C_BE, "stop moves to entry at " + f_px(bePx))
+    t
+
+f_extend(Trade t, int x2) =>
+    t.x2 := x2
+    if not na(t.ln)
+        line.set_x2(t.ln, x2)
+    if not na(t.slLn)
+        line.set_x2(t.slLn, x2)
+    if not na(t.tpLn)
+        line.set_x2(t.tpLn, x2)
+    if not na(t.beLn)
+        line.set_x2(t.beLn, x2)
+    if not na(t.tag)
+        label.set_x(t.tag, x2)
+    if not na(t.slTag)
+        label.set_x(t.slTag, x2)
+    if not na(t.tpTag)
+        label.set_x(t.tpTag, x2)
+    if not na(t.beTag)
+        label.set_x(t.beTag, x2)
+    0
+
+f_clearRisk(Trade t) =>
+    if not na(t.slLn)
+        line.delete(t.slLn)
+        t.slLn := na
+    if not na(t.tpLn)
+        line.delete(t.tpLn)
+        t.tpLn := na
+    if not na(t.beLn)
+        line.delete(t.beLn)
+        t.beLn := na
+    if not na(t.slTag)
+        label.delete(t.slTag)
+        t.slTag := na
+    if not na(t.tpTag)
+        label.delete(t.tpTag)
+        t.tpTag := na
+    if not na(t.beTag)
+        label.delete(t.beTag)
+        t.beTag := na
+    0
+
+f_deleteTrade(Trade t) =>
+    f_clearRisk(t)
+    if not na(t.ln)
+        line.delete(t.ln)
+    if not na(t.legLn)
+        line.delete(t.legLn)
+    if not na(t.gapBx)
+        box.delete(t.gapBx)
+    if not na(t.tag)
+        label.delete(t.tag)
+    0
+
+f_manage(Trade t) =>
+    int before = t.state
+    if t.t0 < time and (before == 0 or before == 1)
+        float stopNow = before == 1 ? t.entry : t.sl
+        bool hitSl = t.dir == 1 ? low <= stopNow : high >= stopNow
+        bool hitTp = t.dir == 1 ? high >= t.tp : low <= t.tp
+        bool hitBe = not na(t.beTrig) and (t.dir == 1 ? high >= t.beTrig : low <= t.beTrig)
+        if hitSl
+            t.state := before == 1 ? 3 : 4
+        else if hitTp
+            t.state := 2
+        else if before == 0 and hitBe
+            t.state := 1
+        else if time >= t.holdT
+            t.state := 5
+            t.rExit := t.dir * (close - t.entry) / t.risk
+    t.state
+
+f_result(Trade t) =>
+    t.state == 2 ? math.abs(t.tp - t.entry) / t.risk : t.state == 3 ? 0.0 : t.state == 4 ? -1.0 : nz(t.rExit)
+
+f_drawDay(Day dd, bool cur) =>
+    if not na(dd.pmHi) and not na(dd.pmT0) and iInPm
+        array.push(ctxBoxes, box.new(dd.pmT0, dd.pmHi, dd.openT, dd.pmLo, xloc = xloc.bar_time, border_color = iBoxBorder ? color.new(C_BOX, 40) : color.new(C_BOX, 100), border_width = 1, bgcolor = color.new(C_BOX, math.max(iBoxTr, 90))))
+        for q = 0 to 1
+            float lp = q == 0 ? dd.pmHi : dd.pmLo
+            int sw = q == 0 ? dd.swHiT : dd.swLoT
+            int endX = na(sw) ? dd.winEndT : sw
+            array.push(ctxLines, line.new(dd.pmT0, lp, endX, lp, xloc = xloc.bar_time, color = color.new(C_INK, 25), style = line.style_dotted, width = 1))
+            string pmL = full ? (q == 0 ? "PM high" : "PM low") + (na(sw) ? "" : " $$$") : (q == 0 ? "PM" : "") + (na(sw) ? "" : (q == 0 ? " $$$" : "$$$"))
+            if iInLabels and pmL != ""
+                array.push(ctxLabels, label.new(dd.pmT0, lp, pmL + (iShowPrices ? " " + f_px(lp) : ""), xloc = xloc.bar_time, style = label.style_label_right, color = color.new(C_INK, 100), textcolor = C_INK, size = f_size(), text_font_family = font.family_monospace, tooltip = "premarket range " + f_px(dd.pmLo) + " - " + f_px(dd.pmHi)))
+    if not na(dd.openPx) and iInPm
+        array.push(ctxLines, line.new(dd.openT, dd.openPx, dd.winEndT, dd.openPx, xloc = xloc.bar_time, color = color.new(C_INK, 50), style = line.style_dotted, width = 1))
+        if iInLabels and cur and full
+            array.push(ctxLabels, f_tag(dd.winEndT, dd.openPx, "open", C_INK, "open " + f_px(dd.openPx)))
+    0
+
+if barstate.islast and not chartOk
+    f_clearBoxes(ctxBoxes)
+    f_clearLines(ctxLines)
+    f_clearLabels(ctxLabels)
+
+bool longFire = false
+bool shortFire = false
+string alertMsg = ""
+
+if barstate.isconfirmed and chartOk
+    if newDay
+        if not na(D.pmHi)
+            array.push(days, D)
+            while array.size(days) > iDays
+                array.shift(days)
+        D := Day.new(openT = openT, winEndT = winEndT)
+        array.clear(keys)
+        array.clear(arms)
+        array.clear(pends)
+
+    if inPm
+        if na(D.pmT0)
+            D.pmT0 := time
+            D.pmHi := high
+            D.pmLo := low
+        else
+            D.pmHi := math.max(D.pmHi, high)
+            D.pmLo := math.min(D.pmLo, low)
+
+    bool act = time >= D.openT and time < D.winEndT
+    if act
+        if not na(D.pmHi)
+            if high > D.pmHi and na(D.swHiT)
+                D.swHiT := time
+            if low < D.pmLo and na(D.swLoT)
+                D.swLoT := time
+        D.cum += high - low
+        if na(D.rHi)
+            D.openPx := open
+            D.rHi := high
+            D.rHiT := time
+            D.rHiIdx := bar_index
+            D.rLo := low
+            D.rLoT := time
+            D.rLoIdx := bar_index
+            D.hiBL := high
+            D.hiBLT := time
+            D.cumAtLow := D.cum
+            D.loBH := low
+            D.loBHT := time
+            D.cumAtHigh := D.cum
+        else
+            if high > D.rHi
+                D.rHi := high
+                D.rHiT := time
+                D.rHiIdx := bar_index
+                D.loBH := D.rLo
+                D.loBHT := D.rLoT
+                D.cumAtHigh := D.cum
+            if low < D.rLo
+                D.rLo := low
+                D.rLoT := time
+                D.rLoIdx := bar_index
+                D.hiBL := D.rHi
+                D.hiBLT := D.rHiT
+                D.cumAtLow := D.cum
+
+    if time >= D.winEndT and (array.size(keys) > 0 or array.size(arms) > 0 or array.size(pends) > 0)
+        array.clear(keys)
+        array.clear(arms)
+        array.clear(pends)
+
+    if nA
+        f_ingest(0, hA1, hA2, hA3, lA1, lA2, lA3, tA2, tA3)
+    if nB
+        f_ingest(1, hB1, hB2, hB3, lB1, lB2, lB3, tB2, tB3)
+    if nC
+        f_ingest(2, hC1, hC2, hC3, lC1, lC2, lC3, tC2, tC3)
+    if nD
+        f_ingest(3, hD1, hD2, hD3, lD1, lD2, lD3, tD2, tD3)
+
+    int nGp = array.size(gaps)
+    if nGp > 0
+        int gi = nGp - 1
+        while gi >= 0
+            Gap g = array.get(gaps, gi)
+            if act and not g.keyed and not g.dead
+                if g.bull and low <= g.top and close1 >= g.top and close >= g.bot
+                    g.keyed := true
+                    f_addKey(0, f_tfName(g.tf) + " FVG", g.top, g)
+                else if not g.bull and high >= g.bot and close1 <= g.bot and close <= g.top
+                    g.keyed := true
+                    f_addKey(1, f_tfName(g.tf) + " FVG", g.bot, g)
+            if (g.bull and close < g.bot) or (not g.bull and close > g.top)
+                g.dead := true
+                array.remove(gaps, gi)
+            gi -= 1
+
+    int nLv = array.size(lvls)
+    if nLv > 0
+        int li = nLv - 1
+        while li >= 0
+            Lvl lv = array.get(lvls, li)
+            bool taken = lv.isHigh ? high > lv.px : low < lv.px
+            if taken
+                if act
+                    f_addKey(lv.isHigh ? 1 : 0, f_tfName(lv.tf) + (lv.isHigh ? " high" : " low"), lv.px, noGap)
+                array.remove(lvls, li)
+            li -= 1
+
+    int nKy = array.size(keys)
+    if nKy > 0
+        int ki = nKy - 1
+        while ki >= 0
+            Key k = array.get(keys, ki)
+            if not na(k.gap) and k.gap.dead
+                array.remove(keys, ki)
+            ki -= 1
+
+    int openN = 0
+    int nTr = array.size(trades)
+    if nTr > 0
+        int ix = nTr - 1
+        while ix >= 0
+            Trade t = array.get(trades, ix)
+            int was = t.state
+            int cur = f_manage(t)
+            bool removed = false
+            if was != cur
+                if cur == 1
+                    if not na(t.beLn)
+                        line.set_color(t.beLn, C_BE)
+                    if not na(t.beTag)
+                        label.set_text(t.beTag, "BE hit")
+                        label.set_tooltip(t.beTag, "level reached, stop moved to entry " + f_px(t.entry))
+                if cur >= 2
+                    float rr = f_result(t)
+                    if rr > 0.05
+                        wins += 1
+                    else if rr < -0.05
+                        losses += 1
+                    else
+                        bes += 1
+                    rSum += rr
+                    string res = cur == 2 ? "target" : cur == 3 ? "stopped at entry" : cur == 4 ? "stop" : "time exit"
+                    if not na(t.tag)
+                        label.set_tooltip(t.tag, t.tip + "\nResult: " + res + " " + str.tostring(rr, "#.##") + "R")
+                    f_extend(t, time)
+                    if cur == 4
+                        if not na(t.ln)
+                            line.set_color(t.ln, color.gray)
+                        if not na(t.tag)
+                            label.set_textcolor(t.tag, color.gray)
+                    if not iOldRisk
+                        f_clearRisk(t)
+                    if cur == 4 and iDelStopped
+                        f_deleteTrade(t)
+                        array.remove(trades, ix)
+                        removed := true
+            if not removed and (t.state == 0 or t.state == 1)
+                openN += 1
+                f_extend(t, time + 4 * barMs)
+            ix -= 1
+
+    for dr = 0 to 1
+        bool bull = dr == 0
+        bool gapNow = bull ? high < low2 : low > high2
+        if act and gapNow and time2 >= D.openT
+            float gTop = bull ? low2 : low
+            float gBot = bull ? high : high2
+            bool inLeg = not iLegGap or (bull ? D.rLoIdx >= bar_index - 1 : D.rHiIdx >= bar_index - 1)
+            if inLeg and gTop - gBot >= iGapMin * syminfo.mintick
+                array.push(arms, Arm.new(dir = dr, top = gTop, bot = gBot, t0 = time2))
+                int cntA = 0
+                int oldA = -1
+                int nAr0 = array.size(arms)
+                for i = 0 to nAr0 - 1
+                    Arm a0 = array.get(arms, i)
+                    if a0.dir == dr
+                        cntA += 1
+                        if oldA < 0
+                            oldA := i
+                if cntA > CAPA
+                    array.remove(arms, oldA)
+
+        int kN = 0
+        string keyTxt = ""
+        int nK = array.size(keys)
+        if nK > 0
+            for i = 0 to nK - 1
+                Key kk = array.get(keys, i)
+                if kk.dir == dr
+                    kN += 1
+                    keyTxt := keyTxt + (keyTxt == "" ? "" : " + ") + kk.name
+
+        int nAr = array.size(arms)
+        if act and kN > 0 and nAr > 0
+            Pend np = na
+            for i = 0 to nAr - 1
+                Arm a = array.get(arms, i)
+                if a.dir == dr and not a.used
+                    bool inv = bull ? close > a.top : close < a.bot
+                    if inv
+                        a.used := true
+                        if na(np)
+                            np := Pend.new(dir = dr, gTop = a.top, gBot = a.bot, gT0 = a.t0, invClose = close, body = math.abs(close - open), rng = high - low, wait = iExtra, keyTxt = keyTxt)
+            if not na(np)
+                array.push(pends, np)
+
+        Pend rp = na
+        int nPd = array.size(pends)
+        if nPd > 0
+            int pj = nPd - 1
+            while pj >= 0
+                Pend p = array.get(pends, pj)
+                if p.dir == dr
+                    if p.fresh
+                        p.fresh := false
+                        if p.wait <= 0
+                            rp := p
+                            array.remove(pends, pj)
+                    else
+                        bool holds = bull ? close > p.gTop : close < p.gBot
+                        if not holds
+                            array.remove(pends, pj)
+                        else
+                            p.wait -= 1
+                            if p.wait <= 0
+                                bool moved = bull ? close > p.invClose : close < p.invClose
+                                if moved
+                                    rp := p
+                                array.remove(pends, pj)
+                pj -= 1
+
+        if not na(rp)
+            string why = ""
+            if not (inWin and act)
+                why := "outside entry window"
+            else if iMaxDay > 0 and D.trades >= iMaxDay
+                why := "max trades a day"
+            else if openN >= iMaxOpen
+                why := "trade already open"
+            else
+                why := f_gate(bull, rp.body, rp.rng)
+            float entry = close
+            float ext = bull ? D.rLo : D.rHi
+            float sl = bull ? ext - iStopBuf * syminfo.mintick : ext + iStopBuf * syminfo.mintick
+            float risk = bull ? entry - sl : sl - entry
+            if why == "" and risk < 2 * syminfo.mintick
+                why := "stop too small"
+            if why == "" and iMaxSl > 0 and risk > iMaxSl
+                why := "stop too wide"
+            if why != ""
+                blocked += 1
+                blockedTxt := (bull ? "long" : "short") + " · " + why
+            else
+                [tpPx, tpN, bePx, beN] = f_targets(bull, entry, risk)
+                int contracts = syminfo.pointvalue > 0 ? math.floor(iRisk / (risk * syminfo.pointvalue)) : 0
+                float dollars = contracts * risk * syminfo.pointvalue
+                string tip = (bull ? "PB+ long" : "PB- short") + "\nKey level: " + rp.keyTxt + "\nGap closed through: " + f_px(rp.gBot) + " - " + f_px(rp.gTop) + (iExtra > 0 ? "\nConfirm candles: " + str.tostring(iExtra) : "") + "\nEntry " + f_px(entry) + "\nStop " + f_px(sl) + " (" + str.tostring(risk, "#.0") + " pts, leg extreme " + f_px(ext) + ")\nTarget " + f_px(tpPx) + " (" + str.tostring(math.abs(tpPx - entry) / risk, "#.0") + "R, " + tpN + ")" + (na(bePx) ? "" : "\nBE at " + beN + " " + f_px(bePx)) + "\n" + str.tostring(contracts) + " contracts = $" + str.tostring(math.round(dollars)) + "\nRules: " + iPreset + "\n" + CR
+                Trade nt = f_openTrade(bull ? 1 : -1, entry, sl, tpPx, tpN, bePx, beN, risk, contracts, tip, bull ? D.hiBLT : D.loBHT, bull ? D.hiBL : D.loBH, bull ? D.rLoT : D.rHiT, ext, rp.gT0, rp.gTop, rp.gBot)
+                array.push(trades, nt)
+                openN += 1
+                D.trades += 1
+                longFire := bull
+                shortFire := not bull
+                alertMsg := (bull ? "PB+ long " : "PB- short ") + syminfo.ticker + " entry " + f_px(entry) + " stop " + f_px(sl) + " target " + f_px(tpPx) + " · " + CR
+                int kc = array.size(keys)
+                if kc > 0
+                    for i = kc - 1 to 0
+                        Key kd = array.get(keys, i)
+                        if kd.dir == dr
+                            if not na(kd.gap)
+                                kd.gap.used := true
+                            array.remove(keys, i)
+                int ac = array.size(arms)
+                if ac > 0
+                    for i = ac - 1 to 0
+                        Arm ad = array.get(arms, i)
+                        if ad.dir == dr
+                            array.remove(arms, i)
+                int pc = array.size(pends)
+                if pc > 0
+                    for i = pc - 1 to 0
+                        Pend pd = array.get(pends, i)
+                        if pd.dir == dr
+                            array.remove(pends, i)
+                while array.size(trades) > iTradesShown
+                    Trade gone = array.shift(trades)
+                    f_deleteTrade(gone)
+
+
+if barstate.islast and chartOk
+    f_clearBoxes(ctxBoxes)
+    f_clearLines(ctxLines)
+    f_clearLabels(ctxLabels)
+    int rightT = time + 8 * barMs
+    int leftT = time - iReach * barMs
+    int nSide = full ? iPerSide + 3 : 1
+    int nSideSw = full ? nSide : 1
+    bool live = time < D.winEndT
+    float minGap = math.max(nz(atr15) * 0.3, 8 * syminfo.mintick)
+    array<float> usedY = array.new_float()
+    int nTs = array.size(trades)
+    if nTs > 0
+        for i = 0 to nTs - 1
+            Trade ts = array.get(trades, i)
+            if ts.state == 0 or ts.state == 1
+                array.push(usedY, ts.entry)
+                array.push(usedY, ts.sl)
+                array.push(usedY, ts.tp)
+                if not na(ts.beTrig)
+                    array.push(usedY, ts.beTrig)
+
+    if iInPending and live
+        for dr = 0 to 1
+            bool bullP = dr == 0
+            color pc = bullP ? C_LONG : C_SHORT
+            int nKp = array.size(keys)
+            string kTxt = ""
+            int kCnt = 0
+            string kFirst = ""
+            float kFirstPx = na
+            int kFirstT = na
+            if nKp > 0
+                for i = 0 to nKp - 1
+                    Key kp = array.get(keys, i)
+                    if kp.dir == dr
+                        kTxt := kTxt + (kTxt == "" ? "" : " + ") + kp.name
+                        kCnt += 1
+                        if kCnt == 1
+                            kFirst := kp.name
+                            kFirstPx := kp.px
+                            kFirstT := kp.t
+            if kCnt > 0
+                if iInLabels
+                    array.push(ctxLabels, label.new(kFirstT, kFirstPx, "PB" + (bullP ? "+" : "-") + "? " + kFirst + (kCnt > 1 ? " +" + str.tostring(kCnt - 1) : ""), xloc = xloc.bar_time, style = bullP ? label.style_label_up : label.style_label_down, color = color.new(pc, 100), textcolor = pc, size = f_size(), text_font_family = font.family_monospace, tooltip = "key levels tapped: " + kTxt + ". waiting for a gap inversion"))
+                float trig = na
+                int nAp = array.size(arms)
+                if nAp > 0
+                    for i = 0 to nAp - 1
+                        Arm ap = array.get(arms, i)
+                        if ap.dir == dr and not ap.used
+                            array.push(ctxBoxes, box.new(math.max(ap.t0, leftT), ap.top, rightT, ap.bot, xloc = xloc.bar_time, border_color = color.new(pc, 50), border_width = 1, border_style = line.style_dashed, bgcolor = color.new(pc, 92)))
+                            float edge = bullP ? ap.top : ap.bot
+                            if na(trig) or (bullP ? edge < trig : edge > trig)
+                                trig := edge
+                if not na(trig)
+                    array.push(ctxLines, line.new(math.max(time - 30 * barMs, leftT), trig, rightT, trig, xloc = xloc.bar_time, color = pc, style = line.style_dashed, width = 2))
+                    if iInLabels and f_free(usedY, trig, minGap)
+                        array.push(ctxLabels, f_tag(rightT, trig, "PB" + (bullP ? "+" : "-") + "? close " + (bullP ? "above" : "below") + (iShowPrices ? " " + f_px(trig) : ""), pc, "armed gap, close " + (bullP ? "above " : "below ") + f_px(trig) + " to enter. key levels: " + kTxt))
+                if iInLeg and full and not na(D.rLo)
+                    array.push(ctxLines, line.new(bullP ? D.hiBLT : D.loBHT, bullP ? D.hiBL : D.loBH, bullP ? D.rLoT : D.rHiT, bullP ? D.rLo : D.rHi, xloc = xloc.bar_time, color = color.new(C_INK, 50), style = line.style_dashed, width = 1))
+
+    if showCtx
+        if full
+            int nDs = array.size(days)
+            if nDs > 0
+                for i = 0 to nDs - 1
+                    f_drawDay(array.get(days, i), false)
+        f_drawDay(D, true)
+
+        if iInGaps
+            array<int> picked = array.new_int()
+            for side = 0 to 1
+                for pass = 1 to nSide
+                    int best = -1
+                    float bestD = na
+                    int nG2 = array.size(gaps)
+                    if nG2 > 0
+                        for i = 0 to nG2 - 1
+                            Gap g2 = array.get(gaps, i)
+                            float mid2 = (g2.top + g2.bot) / 2
+                            if (mid2 > close) == (side == 1) and not array.includes(picked, i)
+                                float dist = math.abs(mid2 - close)
+                                if na(bestD) or dist < bestD
+                                    bestD := dist
+                                    best := i
+                    if best >= 0
+                        array.push(picked, best)
+            int nG3 = array.size(gaps)
+            if nG3 > 0
+                for ph = 0 to 1
+                    for i = 0 to nG3 - 1
+                        Gap g3 = array.get(gaps, i)
+                        bool isKey = g3.keyed and not g3.used and live
+                        if (isKey == (ph == 0)) and (isKey or array.includes(picked, i))
+                            color gc = isKey ? (g3.bull ? C_LONG : C_SHORT) : C_BOX
+                            int x0 = math.max(g3.t0, leftT)
+                            float mid3 = (g3.top + g3.bot) / 2
+                            float edgeG = mid3 > close ? g3.bot : g3.top
+                            float labY = isKey or full ? mid3 : edgeG
+                            if isKey or full
+                                array.push(ctxBoxes, box.new(x0, g3.top, rightT, g3.bot, xloc = xloc.bar_time, border_color = isKey ? color.new(gc, 30) : (iBoxBorder ? color.new(gc, 40) : color.new(gc, 100)), border_width = 1, bgcolor = color.new(gc, isKey ? math.max(iBoxTr, 90) : iBoxTr)))
+                                array.push(ctxLines, line.new(x0, mid3, rightT, mid3, xloc = xloc.bar_time, color = color.new(C_INK, 60), style = line.style_dotted, width = 1))
+                            else
+                                array.push(ctxLines, line.new(x0, edgeG, rightT, edgeG, xloc = xloc.bar_time, color = color.new(C_INK, 25), style = line.style_dotted, width = 1))
+                            if iInLabels and f_free(usedY, labY, minGap)
+                                array.push(ctxLabels, f_tag(rightT, labY, f_tfName(g3.tf) + " FVG" + (isKey ? " · tapped" : "") + (iShowPrices ? " " + f_px(g3.bot) + "-" + f_px(g3.top) : ""), isKey ? gc : C_INK, (g3.bull ? "bullish" : "bearish") + " gap, unfilled, " + f_px(g3.bot) + " - " + f_px(g3.top)))
+
+        if iInSw
+            array<int> pickedL = array.new_int()
+            for side = 0 to 1
+                for pass = 1 to nSideSw
+                    int bestL = -1
+                    float bestLD = na
+                    int nL2 = array.size(lvls)
+                    if nL2 > 0
+                        for i = 0 to nL2 - 1
+                            Lvl lv2 = array.get(lvls, i)
+                            if lv2.isHigh == (side == 1) and not array.includes(pickedL, i)
+                                float distL = math.abs(lv2.px - close)
+                                if na(bestLD) or distL < bestLD
+                                    bestLD := distL
+                                    bestL := i
+                    if bestL >= 0
+                        array.push(pickedL, bestL)
+            int nL3 = array.size(lvls)
+            if nL3 > 0
+                for i = 0 to nL3 - 1
+                    if array.includes(pickedL, i)
+                        Lvl lv3 = array.get(lvls, i)
+                        array.push(ctxLines, line.new(math.max(lv3.t0, leftT), lv3.px, rightT, lv3.px, xloc = xloc.bar_time, color = color.new(C_INK, 25), style = line.style_dotted, width = 1))
+                        if iInLabels and f_free(usedY, lv3.px, minGap)
+                            array.push(ctxLabels, f_tag(rightT, lv3.px, f_tfName(lv3.tf) + (lv3.isHigh ? " high" : " low") + (iShowPrices ? " " + f_px(lv3.px) : ""), C_INK, "swing " + (lv3.isHigh ? "high " : "low ") + f_px(lv3.px) + ", not taken"))
+
+var table tbl = table.new(f_pos(iCorner), 2, 9, border_width = 0, frame_width = 0)
+if barstate.islast and iTable and showCtx and chartOk
+    int kL = 0
+    int kS = 0
+    int aL = 0
+    int aS = 0
+    string keyList = ""
+    array<string> uN = array.new_string()
+    array<int> uC = array.new_int()
+    int nKt = array.size(keys)
+    if nKt > 0
+        for i = 0 to nKt - 1
+            Key kt = array.get(keys, i)
+            if kt.dir == 0
+                kL += 1
+            else
+                kS += 1
+            string kn = (kt.dir == 0 ? "L " : "S ") + kt.name
+            int kx = array.indexof(uN, kn)
+            if kx < 0
+                array.push(uN, kn)
+                array.push(uC, 1)
+            else
+                array.set(uC, kx, array.get(uC, kx) + 1)
+    int nU = array.size(uN)
+    if nU > 0
+        for i = 0 to nU - 1
+            keyList := keyList + (keyList == "" ? "" : ", ") + array.get(uN, i) + (array.get(uC, i) > 1 ? " x" + str.tostring(array.get(uC, i)) : "")
+    int nAt = array.size(arms)
+    if nAt > 0
+        for i = 0 to nAt - 1
+            Arm ar2 = array.get(arms, i)
+            if not ar2.used
+                if ar2.dir == 0
+                    aL += 1
+                else
+                    aS += 1
+    int openTr = 0
+    int nTt = array.size(trades)
+    if nTt > 0
+        for i = 0 to nTt - 1
+            Trade tt = array.get(trades, i)
+            if tt.state == 0 or tt.state == 1
+                openTr += 1
+    string stage = ""
+    if openTr > 0
+        stage := "in trade"
+    else if time < D.openT
+        stage := "before the open"
+    else if time >= D.winEndT
+        stage := "window closed"
+    else
+        string sl1 = kL > 0 ? "long " + (aL > 0 ? "armed" : "tapped") : ""
+        string ss1 = kS > 0 ? "short " + (aS > 0 ? "armed" : "tapped") : ""
+        stage := sl1 != "" and ss1 != "" ? sl1 + " · " + ss1 : sl1 != "" ? sl1 : ss1 != "" ? ss1 : "waiting for a tap"
+    string pmTxt = na(D.pmHi) ? "none" : str.tostring(D.pmHi - D.pmLo, "#.#") + " pts" + (na(D.swHiT) ? "" : " · high swept") + (na(D.swLoT) ? "" : " · low swept")
+    int doneN = wins + losses + bes
+    string recTxt = doneN > 0 ? str.tostring(wins) + "W " + str.tostring(losses) + "L " + str.tostring(bes) + "BE · " + str.tostring(rSum / doneN, "#.00") + "R avg" : "none yet"
+    color mute = color.new(chart.fg_color, 50)
+    color tint = color.new(#787B86, 90)
+    table.cell(tbl, 0, 0, "PSwingPlus" + MARK, text_color = chart.fg_color, text_size = size.small, text_font_family = font.family_monospace, text_halign = text.align_left)
+    table.cell(tbl, 1, 0, "", text_size = size.small)
+    array<string> ks = array.from("Setup", "Key level", "Today", "Premarket", "1H bias", "Record", "Blocked")
+    array<string> vs = array.from(stage, keyList == "" ? "none yet" : keyList, str.tostring(D.trades) + (iMaxDay > 0 ? " / " + str.tostring(iMaxDay) : ""), pmTxt, (bias == 1 ? "up" : "down") + (filt and iFBias ? "" : " (not used)"), recTxt, str.tostring(blocked) + " · " + blockedTxt)
+    int rows = iCompact ? 3 : 7
+    for i = 0 to rows - 1
+        table.cell(tbl, 0, i + 1, array.get(ks, i), text_color = mute, text_size = size.tiny, text_font_family = font.family_monospace, text_halign = text.align_left)
+        table.cell(tbl, 1, i + 1, array.get(vs, i), text_color = chart.fg_color, bgcolor = tint, text_size = size.tiny, text_font_family = font.family_monospace, text_halign = text.align_left)
+    table.cell(tbl, 0, rows + 1, "Credit", text_color = mute, text_size = size.tiny, text_font_family = font.family_monospace, text_halign = text.align_left, tooltip = CR)
+    table.cell(tbl, 1, rows + 1, "free · " + HANDLE + " on X", text_color = chart.fg_color, bgcolor = tint, text_size = size.tiny, text_font_family = font.family_monospace, text_halign = text.align_left, tooltip = CR)
+else if barstate.islast
+    table.clear(tbl, 0, 0, 1, 8)
+    if iTable and not chartOk
+        table.cell(tbl, 0, 0, "PSwingPlus" + MARK, text_color = chart.fg_color, text_size = size.small, text_font_family = font.family_monospace, text_halign = text.align_left)
+        table.cell(tbl, 1, 0, "use a chart from 15s to " + str.tostring(timeframe.in_seconds(iHide) / 60, "#.##") + "m", text_color = color.new(chart.fg_color, 50), text_size = size.tiny, text_font_family = font.family_monospace, text_halign = text.align_left)
+
+if longFire or shortFire
+    alert(alertMsg, alert.freq_once_per_bar_close)
+
+alertcondition(longFire, "PSwingPlus — Long", "PB+ long entry · " + CR)
+alertcondition(shortFire, "PSwingPlus — Short", "PB- short entry · " + CR)

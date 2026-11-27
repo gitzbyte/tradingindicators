@@ -1,0 +1,507 @@
+//@version=6
+// OBX | arleay — chart and higher-timeframe ICT order blocks, mean threshold, mitigation and breakers.
+// Descriptive tooling only. It does not place orders or manage risk.
+indicator("OBX | arleay", "OBX | arleay", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+TZ = "America/New_York"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Inputs
+// ─────────────────────────────────────────────────────────────────────────────
+G_GEN = "General"
+G_DET = "Detection"
+G_OB  = "Chart Order Blocks"
+G_HTF = "Higher Timeframe Order Blocks"
+G_BRK = "Breakers"
+G_CLN = "Cleanup"
+G_ALR = "Alerts"
+G_PRF = "Performance"
+
+bias       = input.string("Auto", "Direction bias", options = ["Auto", "Bullish only", "Bearish only"], group = G_GEN)
+lblSizeIn  = input.string("Tiny", "Label size", options = ["Tiny", "Small", "Normal"], group = G_GEN)
+showMark   = input.bool(true, "Watermark", group = G_GEN)
+
+dispMode   = input.string("FVG", "Displacement required", options = ["FVG", "Structure break", "FVG and structure", "None"], group = G_DET, tooltip = "What the move away from the block must show before it counts.\nFVG: the leg leaves a fair value gap.\nStructure break: it closes beyond the swing that existed when the block formed.\nNone: a close beyond the block is enough.")
+confWin    = input.int(10, "Confirm within (bars)", minval = 1, maxval = 100, group = G_DET, tooltip = "Bars after the block for price to close beyond it with the required displacement. Otherwise the candidate is dropped.")
+useRun     = input.bool(false, "Treat a run of opposite candles as one block", group = G_DET, tooltip = "Off: only the last down-close candle before the move up (last up-close before a move down). On: a series of them merges into one block, which can make it much taller.")
+zoneMode   = input.string("Body to wick", "Zone", options = ["Wick to wick", "Body to wick", "Body only"], group = G_DET, tooltip = "Wick to wick: the candle's high to its low.\nBody to wick (ICT): bullish = open down to the low; bearish = open up to the high.\nBody only: open to close.")
+pivLen     = input.int(3, "Swing strength (bars)", minval = 1, maxval = 20, group = G_DET, tooltip = "Used by the structure-break test.")
+
+showOb     = input.bool(true, "Show chart order blocks", group = G_OB)
+obLbl      = input.bool(false, "Labels", group = G_OB)
+cObBu      = input.color(color.new(#2962ff, 93), "Bullish", group = G_OB, inline = "oc")
+cObBe      = input.color(color.new(#f23645, 92), "Bearish", group = G_OB, inline = "oc")
+showMT     = input.bool(true, "Mean threshold", group = G_OB, tooltip = "Dotted line at 50% of the block's body.")
+extTouch   = input.bool(true, "Extend to last touch", group = G_OB, tooltip = "Off: active blocks extend to the current bar.")
+
+showHtf    = input.bool(true, "Show higher-timeframe order blocks", group = G_HTF, tooltip = "Only timeframes above the chart's are drawn. Built from closed candles, so they never repaint. The solid line marks the edge nearest price.")
+useH1      = input.bool(true, "HTF 1", group = G_HTF, inline = "h1")
+tfH1       = input.timeframe("15", "", group = G_HTF, inline = "h1")
+useH2      = input.bool(true, "HTF 2", group = G_HTF, inline = "h2")
+tfH2       = input.timeframe("30", "", group = G_HTF, inline = "h2")
+useH3      = input.bool(true, "HTF 3", group = G_HTF, inline = "h3")
+tfH3       = input.timeframe("60", "", group = G_HTF, inline = "h3")
+useH4      = input.bool(true, "HTF 4", group = G_HTF, inline = "h4")
+tfH4       = input.timeframe("240", "", group = G_HTF, inline = "h4")
+cHtfBu     = input.color(color.new(#2962ff, 0), "Bullish", group = G_HTF, inline = "hc")
+cHtfBe     = input.color(color.new(#f23645, 0), "Bearish", group = G_HTF, inline = "hc")
+htfTransp  = input.int(93, "Fill transparency", minval = 0, maxval = 100, group = G_HTF)
+htfNest    = input.bool(true, "Higher timeframe absorbs lower", group = G_HTF, tooltip = "When same-direction blocks from different timeframes overlap in price, only the highest timeframe is kept. One box per move.")
+htfMT      = input.bool(false, "Mean threshold", group = G_HTF)
+htfTouch   = input.bool(true, "Extend to last touch", group = G_HTF)
+htfExt     = input.bool(false, "Extend to the current bar", group = G_HTF)
+htfRem     = input.string("Invalidated (close through)", "Remove at", options = ["Invalidated (close through)", "Mean threshold", "Never"], group = G_HTF)
+htfMax     = input.int(3, "Max per timeframe", minval = 1, maxval = 30, group = G_HTF)
+
+trackBrk   = input.bool(true, "Track breakers", group = G_BRK, tooltip = "A chart block that price closes through flips into a breaker and is read the other way.")
+brkWin     = input.int(0, "Breaker window (bars, 0 = any)", minval = 0, maxval = 1000, group = G_BRK, tooltip = "How long after the block formed a close through it still makes a breaker. Later failures are just removed.")
+cBrkBu     = input.color(color.new(#089981, 80), "Bullish breaker", group = G_BRK, inline = "bc")
+cBrkBe     = input.color(color.new(#ff9800, 80), "Bearish breaker", group = G_BRK, inline = "bc")
+brkLbl     = input.bool(false, "Labels", group = G_BRK)
+brkTouch   = input.bool(true, "Extend to last touch", group = G_BRK)
+
+mitThr     = input.string("Touch", "Mitigated at", options = ["Touch", "Mean threshold"], group = G_CLN)
+delMit     = input.bool(false, "Delete mitigated", group = G_CLN)
+mitOp      = input.int(96, "Mitigated opacity", minval = 0, maxval = 100, group = G_CLN)
+delInv     = input.bool(true, "Delete invalidated", group = G_CLN, tooltip = "A block closed through that does not become a breaker.")
+invOp      = input.int(98, "Invalidated opacity", minval = 0, maxval = 100, group = G_CLN)
+
+alOn       = input.bool(true, "Enable alerts", group = G_ALR)
+alDir      = input.string("Both", "Direction", options = ["Both", "Bullish", "Bearish"], group = G_ALR)
+alNew      = input.bool(true, "New order blocks", group = G_ALR)
+alHtf      = input.bool(false, "New higher-timeframe order blocks", group = G_ALR)
+alTap      = input.bool(true, "First tap of a block", group = G_ALR)
+alBrk      = input.bool(true, "Breakers", group = G_ALR)
+alSess     = input.bool(false, "Session filter", group = G_ALR, inline = "as")
+alPreset   = input.string("NY AM", "", options = ["Asia", "London", "NY AM", "NY PM", "London + NY", "Custom"], group = G_ALR, inline = "as")
+alCustom   = input.session("0830-1200", "Custom session", group = G_ALR)
+
+maxObs     = input.int(40, "Max chart blocks tracked", minval = 5, maxval = 200, group = G_PRF)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. Basics
+// ─────────────────────────────────────────────────────────────────────────────
+NONE    = color.new(color.black, 100)
+lblSize = lblSizeIn == "Tiny" ? size.tiny : lblSizeIn == "Small" ? size.small : size.normal
+allowBu = bias != "Bearish only"
+allowBe = bias != "Bullish only"
+tfSec   = timeframe.in_seconds(timeframe.period)
+solid(color c) => color.new(c, 0)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. Detection — shared by the chart and every higher timeframe
+//    Bullish block: the last down-close candle (or run of them) before price closes
+//    above its high with the required displacement. Bearish mirrors it.
+//    Returns the block that confirmed on this bar, anchored to its first candle's time.
+// ─────────────────────────────────────────────────────────────────────────────
+detect() =>
+    var float dHi = na
+    var float dLo = na
+    var float dBT = na
+    var float dBB = na
+    var int   dT  = na
+    var int   dE  = na
+    var bool  dOn = false
+    var bool  dF  = false
+    var bool  dB  = false
+    var float dSw = na
+    var float uHi = na
+    var float uLo = na
+    var float uBT = na
+    var float uBB = na
+    var int   uT  = na
+    var int   uE  = na
+    var bool  uOn = false
+    var bool  uF  = false
+    var bool  uB  = false
+    var float uSw = na
+    var float lastPH = na
+    var float lastPL = na
+
+    float ph = ta.pivothigh(pivLen, pivLen)
+    float pl = ta.pivotlow(pivLen, pivLen)
+    if not na(ph)
+        lastPH := ph
+    if not na(pl)
+        lastPL := pl
+    bool fU = low > high[2]
+    bool fD = high < low[2]
+
+    // Down-close candles build the bullish candidate
+    if close < open
+        if useRun and dOn and dE == bar_index - 1
+            dHi := math.max(dHi, high)
+            dLo := math.min(dLo, low)
+            dBT := math.max(dBT, open)
+            dBB := math.min(dBB, close)
+            dE  := bar_index
+        else
+            dHi := high
+            dLo := low
+            dBT := open
+            dBB := close
+            dT  := time
+            dE  := bar_index
+            dOn := true
+            dF  := false
+            dB  := false
+            dSw := lastPH
+    // Up-close candles build the bearish candidate
+    if close > open
+        if useRun and uOn and uE == bar_index - 1
+            uHi := math.max(uHi, high)
+            uLo := math.min(uLo, low)
+            uBT := math.max(uBT, close)
+            uBB := math.min(uBB, open)
+            uE  := bar_index
+        else
+            uHi := high
+            uLo := low
+            uBT := close
+            uBB := open
+            uT  := time
+            uE  := bar_index
+            uOn := true
+            uF  := false
+            uB  := false
+            uSw := lastPL
+
+    bool  bu  = false
+    float bTp = na
+    float bBt = na
+    float bMt = na
+    int   bL  = na
+    if dOn and bar_index > dE
+        if bar_index - dE > confWin
+            dOn := false
+        else
+            dF := dF or (fU and bar_index - 2 >= dE)
+            dB := dB or (not na(dSw) and close > dSw)
+            bool disp = dispMode == "None" or (dispMode == "FVG" and dF) or (dispMode == "Structure break" and dB) or (dispMode == "FVG and structure" and dF and dB)
+            if close > dHi and disp
+                bu  := true
+                bTp := zoneMode == "Wick to wick" ? dHi : dBT
+                bBt := zoneMode == "Body only" ? dBB : dLo
+                bMt := (dBT + dBB) / 2
+                bL  := dT
+                dOn := false
+
+    bool  be  = false
+    float sTp = na
+    float sBt = na
+    float sMt = na
+    int   sL  = na
+    if uOn and bar_index > uE
+        if bar_index - uE > confWin
+            uOn := false
+        else
+            uF := uF or (fD and bar_index - 2 >= uE)
+            uB := uB or (not na(uSw) and close < uSw)
+            bool disp = dispMode == "None" or (dispMode == "FVG" and uF) or (dispMode == "Structure break" and uB) or (dispMode == "FVG and structure" and uF and uB)
+            if close < uLo and disp
+                be  := true
+                sTp := zoneMode == "Body only" ? uBT : uHi
+                sBt := zoneMode == "Wick to wick" ? uLo : uBB
+                sMt := (uBT + uBB) / 2
+                sL  := uT
+                uOn := false
+    [bu, bTp, bBt, bMt, bL, be, sTp, sBt, sMt, sL]
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. Higher-timeframe order blocks
+// ─────────────────────────────────────────────────────────────────────────────
+type HOB
+    int    dir
+    float  top
+    float  bot
+    float  mt
+    string tf
+    int    sec
+    int    tc                // close of the confirming candle
+    int    lastT
+    box    bx
+    line   ln
+    line   ml
+
+var array<HOB> hobs = array.new<HOB>()
+
+tfName(string tf) =>
+    int s = timeframe.in_seconds(tf)
+    s == 604800 ? "W" : s == 86400 ? "D" : s >= 3600 ? str.tostring(int(s / 3600)) + "H" : str.tostring(int(s / 60)) + "m"
+
+// Previous (closed) HTF candle's result, so nothing repaints.
+htfPack() =>
+    [a1, a2, a3, a4, a5, b1, b2, b3, b4, b5] = detect()
+    [a1[1], a2[1], a3[1], a4[1], a5[1], b1[1], b2[1], b3[1], b4[1], b5[1], time[1], time_close[1]]
+
+htfReq(string tf) =>
+    request.security(syminfo.tickerid, tf, htfPack(), lookahead = barmerge.lookahead_on)
+
+delH(HOB h) =>
+    box.delete(h.bx)
+    line.delete(h.ln)
+    line.delete(h.ml)
+
+mkH(int dir, float top, float bot, float mt, string tf, int t, int tc) =>
+    color c = dir == 1 ? cHtfBu : cHtfBe
+    box   b = box.new(t, top, tc, bot, xloc = xloc.bar_time, border_color = NONE, bgcolor = color.new(c, htfTransp), text = tfName(tf) + " OB", text_size = size.tiny, text_color = c, text_halign = text.align_left, text_valign = dir == 1 ? text.align_bottom : text.align_top)
+    float y = dir == 1 ? top : bot
+    line  l = line.new(t, y, tc, y, xloc = xloc.bar_time, color = c, width = 1)
+    line  m = htfMT ? line.new(t, mt, tc, mt, xloc = xloc.bar_time, color = color.new(c, 40), style = line.style_dotted, width = 1) : na
+    HOB.new(dir, top, bot, mt, tf, timeframe.in_seconds(tf), tc, tc, b, l, m)
+
+feed(bool isNew, string tf, bool bu, float bt, float bb, float bm, int bl, bool be, float st, float sb, float sm, int sl, int tc) =>
+    bool u = false
+    bool d = false
+    if isNew and not na(tc)
+        int s = timeframe.in_seconds(tf)
+        for k = 0 to 1
+            bool isBu = k == 0
+            if isBu ? (allowBu and bu and not na(bt)) : (allowBe and be and not na(st))
+                int   dr   = isBu ? 1 : -1
+                float top  = isBu ? bt : st
+                float bot  = isBu ? bb : sb
+                bool  skip = false
+                // One box per move: a higher timeframe block overlapping in price wins.
+                if htfNest and array.size(hobs) > 0
+                    for j = array.size(hobs) - 1 to 0
+                        HOB h = array.get(hobs, j)
+                        if h.dir == dr and h.top > bot and h.bot < top
+                            if h.sec > s
+                                skip := true
+                            else if h.sec < s
+                                delH(h)
+                                array.remove(hobs, j)
+                if not skip
+                    array.push(hobs, mkH(dr, top, bot, isBu ? bm : sm, tf, isBu ? bl : sl, tc))
+                    if isBu
+                        u := true
+                    else
+                        d := true
+        int n = 0
+        for h in hobs
+            if h.tf == tf
+                n := n + 1
+        while n > htfMax
+            for j = 0 to array.size(hobs) - 1
+                HOB h = array.get(hobs, j)
+                if h.tf == tf
+                    delH(h)
+                    array.remove(hobs, j)
+                    break
+            n := n - 1
+    [u, d]
+
+okTf(bool on, string tf) => showHtf and on and timeframe.in_seconds(tf) > tfSec
+
+[h1a, h1b, h1c, h1d, h1e, h1f, h1g, h1h, h1i, h1j, h1T, h1TC] = htfReq(tfH1)
+[h2a, h2b, h2c, h2d, h2e, h2f, h2g, h2h, h2i, h2j, h2T, h2TC] = htfReq(tfH2)
+[h3a, h3b, h3c, h3d, h3e, h3f, h3g, h3h, h3i, h3j, h3T, h3TC] = htfReq(tfH3)
+[h4a, h4b, h4c, h4d, h4e, h4f, h4g, h4h, h4i, h4j, h4T, h4TC] = htfReq(tfH4)
+
+nw1 = not na(h1T) and h1T != nz(h1T[1])
+nw2 = not na(h2T) and h2T != nz(h2T[1])
+nw3 = not na(h3T) and h3T != nz(h3T[1])
+nw4 = not na(h4T) and h4T != nz(h4T[1])
+
+// Highest timeframe first, so a lower one arriving on the same bar is absorbed.
+[u4, d4] = feed(okTf(useH4, tfH4) and nw4, tfH4, h4a, h4b, h4c, h4d, h4e, h4f, h4g, h4h, h4i, h4j, h4TC)
+[u3, d3] = feed(okTf(useH3, tfH3) and nw3, tfH3, h3a, h3b, h3c, h3d, h3e, h3f, h3g, h3h, h3i, h3j, h3TC)
+[u2, d2] = feed(okTf(useH2, tfH2) and nw2, tfH2, h2a, h2b, h2c, h2d, h2e, h2f, h2g, h2h, h2i, h2j, h2TC)
+[u1, d1] = feed(okTf(useH1, tfH1) and nw1, tfH1, h1a, h1b, h1c, h1d, h1e, h1f, h1g, h1h, h1i, h1j, h1TC)
+evHtfBu = u1 or u2 or u3 or u4
+evHtfBe = d1 or d2 or d3 or d4
+
+if array.size(hobs) > 0
+    for j = array.size(hobs) - 1 to 0
+        HOB  h  = array.get(hobs, j)
+        bool bu = h.dir == 1
+        bool gone = htfRem == "Invalidated (close through)" ? (bu ? close < h.bot : close > h.top) : htfRem == "Mean threshold" ? (bu ? low <= h.mt : high >= h.mt) : false
+        if time >= h.tc and gone
+            delH(h)
+            array.remove(hobs, j)
+        else
+            if time >= h.tc and (bu ? low <= h.top : high >= h.bot)
+                h.lastT := time
+            int r = htfExt ? time : htfTouch ? math.max(h.tc, h.lastT) : h.tc
+            box.set_right(h.bx, r)
+            line.set_x2(h.ln, r)
+            if not na(h.ml)
+                line.set_x2(h.ml, r)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. Chart order blocks
+// ─────────────────────────────────────────────────────────────────────────────
+type OB
+    int   dir                // direction it formed in
+    float top
+    float bot
+    float mt
+    int   left
+    int   t0                 // confirmation time
+    int   b0                 // confirmation bar
+    int   st      = 0        // 0 active, 1 mitigated, 2 invalidated (faded), 3 breaker, 4 breaker mitigated
+    int   lastT
+    box   bx
+    line  ml
+
+var array<OB> obs = array.new<OB>()
+
+baseCol(OB o) =>
+    o.st >= 3 ? (o.dir == 1 ? cBrkBe : cBrkBu) : (o.dir == 1 ? cObBu : cObBe)
+
+tagOf(OB o) =>
+    bool brk = o.st >= 3
+    int  d   = brk ? -o.dir : o.dir
+    (brk ? brkLbl : obLbl) ? (d == 1 ? "+" : "-") + (brk ? "BRK" : "OB") : ""
+
+restyle(OB o, int op) =>
+    color c = baseCol(o)
+    if not na(o.bx)
+        box.set_bgcolor(o.bx, op < 0 ? c : color.new(c, op))
+        box.set_text(o.bx, tagOf(o))
+        box.set_text_color(o.bx, solid(c))
+    if not na(o.ml)
+        line.set_color(o.ml, color.new(c, 40))
+
+kill(OB o) =>
+    box.delete(o.bx)
+    line.delete(o.ml)
+    o.bx := na
+    o.ml := na
+
+setRight(OB o, int r) =>
+    if not na(o.bx)
+        box.set_right(o.bx, r)
+    if not na(o.ml)
+        line.set_x2(o.ml, r)
+
+paint(OB o) =>
+    color c = baseCol(o)
+    if showOb
+        o.bx := box.new(o.left, o.top, time, o.bot, xloc = xloc.bar_time, border_color = NONE, bgcolor = c, text = tagOf(o), text_size = lblSize, text_color = solid(c), text_halign = text.align_right)
+        if showMT
+            o.ml := line.new(o.left, o.mt, time, o.mt, xloc = xloc.bar_time, color = color.new(c, 40), style = line.style_dotted, width = 1)
+
+[cBu, cBuT, cBuB, cBuM, cBuL, cBe, cBeT, cBeB, cBeM, cBeL] = detect()
+
+newBu = allowBu and cBu and not na(cBuT)
+newBe = allowBe and cBe and not na(cBeT)
+
+if newBu
+    OB o = OB.new(dir = 1, top = cBuT, bot = cBuB, mt = cBuM, left = cBuL, t0 = time, b0 = bar_index, lastT = time)
+    paint(o)
+    array.push(obs, o)
+if newBe
+    OB o = OB.new(dir = -1, top = cBeT, bot = cBeB, mt = cBeM, left = cBeL, t0 = time, b0 = bar_index, lastT = time)
+    paint(o)
+    array.push(obs, o)
+
+while array.size(obs) > maxObs
+    OB o = array.shift(obs)
+    kill(o)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6. Tracking — tap, mitigation, invalidation, breaker
+// ─────────────────────────────────────────────────────────────────────────────
+evTapBu = false
+evTapBe = false
+evBrkBu = false
+evBrkBe = false
+
+if array.size(obs) > 0
+    for i = array.size(obs) - 1 to 0
+        OB o = array.get(obs, i)
+        if bar_index <= o.b0
+            continue
+        bool bu     = o.dir == 1
+        bool remove = false
+
+        if o.st <= 1
+            // Original block. Taps are wick based; invalidation needs a close through.
+            bool touched = bu ? low <= o.top : high >= o.bot
+            bool mitNow  = mitThr == "Touch" ? touched : (bu ? low <= o.mt : high >= o.mt)
+            bool thru    = bu ? close < o.bot : close > o.top
+            if touched
+                o.lastT := time
+            if thru
+                if trackBrk and (brkWin == 0 or bar_index - o.b0 <= brkWin)
+                    o.st    := 3
+                    o.b0    := bar_index
+                    o.lastT := time
+                    restyle(o, -1)
+                    evBrkBu := evBrkBu or not bu
+                    evBrkBe := evBrkBe or bu
+                else if delInv
+                    remove := true
+                else
+                    o.st := 2
+                    restyle(o, invOp)
+            else if mitNow and o.st == 0
+                evTapBu := evTapBu or bu
+                evTapBe := evTapBe or not bu
+                if delMit
+                    remove := true
+                else
+                    o.st := 1
+                    restyle(o, mitOp)
+            if not remove and o.st <= 1
+                setRight(o, extTouch ? o.lastT : time)
+
+        else if o.st >= 3
+            // Breaker, now read the other way.
+            bool nb      = not bu
+            bool touched = nb ? low <= o.top : high >= o.bot
+            bool thru    = nb ? close < o.bot : close > o.top
+            if touched
+                o.lastT := time
+            if thru
+                if delInv
+                    remove := true
+                else
+                    o.st := 2
+                    restyle(o, invOp)
+            else if touched and o.st == 3
+                evTapBu := evTapBu or nb
+                evTapBe := evTapBe or not nb
+                if delMit
+                    remove := true
+                else
+                    o.st := 4
+                    restyle(o, mitOp)
+            if not remove and o.st >= 3
+                setRight(o, brkTouch ? o.lastT : time)
+
+        if remove
+            kill(o)
+            array.remove(obs, i)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 7. Watermark
+// ─────────────────────────────────────────────────────────────────────────────
+var table wm = table.new(position.bottom_center, 1, 1, bgcolor = NONE)
+if barstate.islast and showMark
+    table.cell(wm, 0, 0, "OBX | arleay  ·  " + syminfo.ticker + "  ·  " + timeframe.period, text_color = color.new(#787b86, 60), text_size = size.small)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8. Alerts
+// ─────────────────────────────────────────────────────────────────────────────
+sessStr = alPreset == "Asia" ? "1800-2359" : alPreset == "London" ? "0200-0500" : alPreset == "NY AM" ? "0830-1200" : alPreset == "NY PM" ? "1330-1600" : alPreset == "London + NY" ? "0200-1600" : alCustom
+okAl    = alOn and (not alSess or not na(time(timeframe.period, sessStr, TZ)))
+dirBu   = alDir != "Bearish"
+dirBe   = alDir != "Bullish"
+
+aNewBu = okAl and dirBu and ((alNew and newBu) or (alHtf and evHtfBu))
+aNewBe = okAl and dirBe and ((alNew and newBe) or (alHtf and evHtfBe))
+aTapBu = okAl and alTap and dirBu and evTapBu
+aTapBe = okAl and alTap and dirBe and evTapBe
+aBrkBu = okAl and alBrk and dirBu and evBrkBu
+aBrkBe = okAl and alBrk and dirBe and evBrkBe
+
+alertcondition(aNewBu, "Bullish order block", "OBX: new bullish order block on {{ticker}} {{interval}}")
+alertcondition(aNewBe, "Bearish order block", "OBX: new bearish order block on {{ticker}} {{interval}}")
+alertcondition(aTapBu, "Bullish block tapped", "OBX: bullish order block tapped on {{ticker}} {{interval}}")
+alertcondition(aTapBe, "Bearish block tapped", "OBX: bearish order block tapped on {{ticker}} {{interval}}")
+alertcondition(aBrkBu, "Bullish breaker",     "OBX: bullish breaker on {{ticker}} {{interval}}")
+alertcondition(aBrkBe, "Bearish breaker",     "OBX: bearish breaker on {{ticker}} {{interval}}")
+alertcondition(aNewBu or aNewBe or aTapBu or aTapBe or aBrkBu or aBrkBe, "Any order block event", "OBX: order block event on {{ticker}} {{interval}}")

@@ -1,0 +1,1319 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("ICT Setup Builder", "ISB | @arleay", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 5000)
+
+const string TZ = "America/New_York"
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+const int ZCAP = 40
+const int XCAP = 60
+
+const string G1 = "① Entry models"
+const string G2 = "② Filters"
+const string G3 = "③ Liquidity"
+const string G4 = "④ Advanced"
+const string G5 = "Style"
+
+string mIfvg = input.string("Singular", "IFVG", options = ["Off", "On", "Singular"], inline = "m0", tooltip = "a gap closed through within 5 bars of its middle candle becomes a zone the other way. singular keeps only a gap that is alone in its swing leg", group = G1)
+int kIfB = input.int(1, "▲", minval = 0, maxval = 40, inline = "m0", group = G1)
+int kIfS = input.int(1, "▼", minval = 0, maxval = 40, inline = "m0", tooltip = "bullish and bearish zones of this model kept on the chart. 0 hides them", group = G1)
+string mBrk = input.string("On", "Breaker Block", options = ["Off", "On", "Unicorn"], inline = "m1", tooltip = "swing low, swing high, lower low, close above the high. the zone is the up-close run that built the high, at least 5 points. unicorn also needs a 2 point gap overlapping it", group = G1)
+int kBrB = input.int(1, "▲", minval = 0, maxval = 40, inline = "m1", group = G1)
+int kBrS = input.int(1, "▼", minval = 0, maxval = 40, inline = "m1", tooltip = "bullish and bearish zones of this model kept on the chart. 0 hides them", group = G1)
+string mCisd = input.string("Off", "CISD", options = ["Off", "On", "2X"], inline = "m2", tooltip = "a close back through the open of the last colour flip. 2x keeps the second of a same-direction streak only", group = G1)
+int kCdB = input.int(1, "▲", minval = 0, maxval = 40, inline = "m2", group = G1)
+int kCdS = input.int(1, "▼", minval = 0, maxval = 40, inline = "m2", tooltip = "bullish and bearish zones of this model kept on the chart. 0 hides them", group = G1)
+string mSb = input.string("A+ only", "Suspension Block", options = ["Off", "On", "A+ only", "Inverse"], inline = "m3", tooltip = "three bodies stepping the same way with a gap between each. the zone is the middle body. a+ needs three same-colour candles and a middle body of half its range. inverse trades a block that is closed through within 10 bars", group = G1)
+int kSbB = input.int(1, "▲", minval = 0, maxval = 40, inline = "m3", group = G1)
+int kSbS = input.int(1, "▼", minval = 0, maxval = 40, inline = "m3", tooltip = "bullish and bearish zones of this model kept on the chart. 0 hides them", group = G1)
+string mMss = input.string("Displaced", "MSS + FVG", options = ["Off", "On", "Displaced"], inline = "m4", tooltip = "a close through the last 5/5 swing against the structure, then the first gap of 0.15 atr within 10 bars. displaced needs a breaking body of one atr", group = G1)
+int kMsB = input.int(1, "▲", minval = 0, maxval = 40, inline = "m4", group = G1)
+int kMsS = input.int(1, "▼", minval = 0, maxval = 40, inline = "m4", tooltip = "bullish and bearish zones of this model kept on the chart. 0 hides them", group = G1)
+string mRej = input.string("On", "FVG rejection", options = ["Off", "On"], inline = "m5", tooltip = "a gap of 0.1 atr left by a 3 atr move in 15 bars or a 1.5 atr body, rejected by the very next candle", group = G1)
+int kRjB = input.int(1, "▲", minval = 0, maxval = 40, inline = "m5", group = G1)
+int kRjS = input.int(1, "▼", minval = 0, maxval = 40, inline = "m5", tooltip = "bullish and bearish zones of this model kept on the chart. 0 hides them", group = G1)
+bool allZones = input.bool(false, "Show every zone", tooltip = "draws every zone a model finds, not only the ones that became setups. non-setup zones are faded", group = G1)
+color cRej = input.color(#4FC3F7, "Rejection candle", group = G1)
+
+string fBias = input.string("Off", "HTF bias", options = ["Off", "15m", "1H", "4H", "Daily", "15m + 4H", "1H + Daily"], tooltip = "longs only in bullish htf orderflow, shorts only in bearish. neutral blocks both", group = G2)
+string fSess = input.string("Off", "Session", options = ["Off", "Asia", "London", "NY AM", "NY PM", "Custom", "ICT macros"], inline = "se", group = G2)
+string fCust = input.session("0930-1100", "", inline = "se", tooltip = "asia 20:00-02:00, london 03:00-09:00, ny am 09:30-12:00, ny pm 13:00-16:00. new york time", group = G2)
+bool mShade = input.bool(true, "Shade and name macros", inline = "mc", group = G2)
+color mCol = input.color(#787B86, "", inline = "mc", group = G2)
+bool fSweep = input.bool(false, "Liquidity sweep", tooltip = "a long needs one of the last five swing lows taken and closed back above, on that candle or the next, in the last 10 bars. each sweep serves one setup", group = G2)
+bool fHtfFvg = input.bool(false, "HTF FVG", inline = "hf", group = G2)
+string fHtfTf = input.string("1H", "", options = ["15m", "1H", "4H", "Daily"], inline = "hf", tooltip = "price reached into an open same-direction gap of this timeframe in the last 5 bars", group = G2)
+bool fPd = input.bool(false, "Premium / Discount", tooltip = "a long needs its zone middle below the middle of the last 60 bars, a short above", group = G2)
+
+bool lDay = input.bool(true, "Day", inline = "l1", group = G3)
+bool lWeek = input.bool(true, "Week", inline = "l1", group = G3)
+bool lSess = input.bool(true, "Asia / London", inline = "l1", group = G3)
+bool lSw = input.bool(true, "HTF swings", inline = "l2", group = G3)
+string lSwTf = input.string("15m", "", options = ["15m", "1H", "4H"], inline = "l2", group = G3)
+bool lEq = input.bool(true, "Equal highs / lows", inline = "l3", group = G3)
+bool lTl = input.bool(true, "Trendlines (LRLR)", inline = "l3", tooltip = "equal highs and lows and trendlines not reached within 200 bars stop extending and are no longer targets", group = G3)
+
+bool unlock = input.bool(false, "🔓 Unlock advanced settings", group = G4)
+bool aPlans = input.bool(false, "Show trade plans", tooltip = "off: zones, skips and alerts only. the plans are still worked out for the alerts and the dashboard", group = G4, active = unlock)
+string aEntry = input.string("Market", "Entry", options = ["Market", "Zone edge"], tooltip = "zone edge: a limit at the near edge, cancelled after 20 bars, or the close if price is already there", group = G4, active = unlock)
+string aStop = input.string("Swing", "Stop", options = ["Swing", "Zone edge"], inline = "st", group = G4, active = unlock)
+int aTicks = input.int(2, "+ ticks", minval = 0, maxval = 50, inline = "st", group = G4, active = unlock)
+string aTp = input.string("Liquidity", "Take profit", options = ["Liquidity", "Fixed R:R"], inline = "tp", group = G4, active = unlock)
+float aRR = input.float(2.0, "R", minval = 0.5, step = 0.5, inline = "tp", tooltip = "liquidity: the first untaken level beyond the entry. skipped past the max r or with nothing to aim at", group = G4, active = unlock)
+float aMaxR = input.float(5.0, "Max R to liquidity", minval = 1, step = 0.5, group = G4, active = unlock)
+float aRisk = input.float(500.0, "Risk ($)", minval = 1, step = 50, group = G4, active = unlock)
+int aShown = input.int(5, "Setups shown", minval = 0, maxval = 30, tooltip = "the latest plans drawn. 0 hides the plans and keeps the zones", group = G4, active = unlock)
+bool aSkip = input.bool(true, "Show skipped setups", group = G4, active = unlock)
+bool aHideMit = input.bool(false, "Hide mitigated", group = G4, active = unlock)
+bool aUpd = input.bool(false, "🔔 Also alert trade updates", group = G4, active = unlock)
+bool aDash = input.bool(true, "Dashboard", inline = "db", group = G4, active = unlock)
+string aDashPos = input.string("Top right", "", options = ["Top right", "Top left", "Bottom right", "Bottom left"], inline = "db", group = G4, active = unlock)
+string aDashSz = input.string("Small", "", options = ["Tiny", "Small", "Normal"], inline = "db", group = G4, active = unlock)
+
+color cBull = input.color(#26A69A, "Bull", inline = "c1", group = G5)
+color cBear = input.color(#E0457B, "Bear", inline = "c1", group = G5)
+color cBuy = input.color(#E0457B, "Buyside", inline = "c2", group = G5)
+color cSel = input.color(#26A69A, "Sellside", inline = "c2", group = G5)
+color cHtfL = input.color(#9598A1, "HTF swings", inline = "c2", group = G5)
+color cTp = input.color(#089981, "Target", inline = "c3", group = G5)
+color cSl = input.color(#F23645, "Stop", inline = "c3", group = G5)
+string sTxt = input.string("Tiny", "Text", options = ["Tiny", "Small", "Normal"], group = G5)
+
+type Sw
+    float p
+    int b
+    bool used = false
+
+type Gp
+    int d
+    float top
+    float bot
+    int b0
+    int bm
+    bool inv = false
+
+type Zn
+    int mdl
+    int d
+    float top
+    float bot
+    int b0
+    int b1
+    float swing
+    bool setup = false
+    bool mit = false
+    box bx
+    label lb
+
+type Lq
+    float p
+    int d
+    int kind
+    string nm
+    int t0
+    int born
+    int cnt = 1
+    bool taken = false
+    int takenT = na
+    bool held = false
+    bool brk = false
+    float lastTouch = na
+    line ln
+    line tl
+    label lb
+    array<label> dots
+
+type Pl
+    int d
+    int mdl
+    float en
+    float sl
+    float tp
+    string tpNm
+    int n
+    int micro
+    float rUsd
+    int st = 0
+    int b0
+    int fillB = na
+    int endB = na
+    float res = na
+    bool hid = false
+    box bTp
+    box bSl
+    line le
+    label lb
+
+type Hs
+    array<Gp> gaps
+    int lastT = 0
+    float shP = na
+    int shT = na
+    float slP = na
+    int slT = na
+    int bias = 0
+
+type St
+    int warnB = -100
+    int warnBs = -100
+    int nSetup = 0
+    int nSkip = 0
+    int usedH = -1
+    int usedL = -1
+    bool aL = false
+    bool aS = false
+
+type Ss
+    float hi = na
+    float lo = na
+    int hiT = na
+    int loT = na
+    bool inS = false
+
+f_sz(string s) =>
+    switch s
+        "Small" => size.small
+        "Normal" => size.normal
+        => size.tiny
+
+f_px(float p) =>
+    str.tostring(p, format.mintick)
+
+f_mn(int m) =>
+    switch m
+        0 => "IFVG"
+        1 => "BRKR"
+        2 => "CISD"
+        3 => "SB"
+        4 => "MSS"
+        => "FVG"
+
+f_tf(string s) =>
+    switch s
+        "15m" => "15"
+        "1H" => "60"
+        "4H" => "240"
+        => "D"
+
+f_htf() =>
+    [time[1], high[1], low[1], close[1], high[3], low[3], time[2], ta.pivothigh(high, 3, 3)[1], ta.pivotlow(low, 3, 3)[1], time[4]]
+
+f_sw() =>
+    [time[1], ta.pivothigh(high, 2, 2)[1], ta.pivotlow(low, 2, 2)[1], time[3]]
+
+int cs = timeframe.in_seconds()
+float atr = ta.atr(14)
+float tk = syminfo.mintick
+float pv = syminfo.pointvalue
+color cTxt = chart.fg_color
+color cDim = color.new(#8D949F, 30)
+
+bool planOn = aPlans and aShown > 0
+int extMs = 20 * cs * 1000
+bool onIfvg = mIfvg != "Off"
+bool onBrk = mBrk != "Off"
+bool onCisd = mCisd != "Off"
+bool onSb = mSb != "Off"
+bool onMss = mMss != "Off"
+bool onRej = mRej != "Off"
+
+f_inS(string rng) =>
+    not na(time(timeframe.period, rng, TZ))
+
+bool mac1 = f_inS("0233-0300")
+bool mac2 = f_inS("0403-0430")
+bool mac3 = f_inS("0850-0910")
+bool mac4 = f_inS("0950-1010")
+bool mac5 = f_inS("1050-1110")
+bool mac6 = f_inS("1150-1210")
+bool mac7 = f_inS("1310-1340")
+bool mac8 = f_inS("1515-1545")
+bool inMac = mac1 or mac2 or mac3 or mac4 or mac5 or mac6 or mac7 or mac8
+bool inSes = switch fSess
+    "Asia" => f_inS("2000-0200")
+    "London" => f_inS("0300-0900")
+    "NY AM" => f_inS("0930-1200")
+    "NY PM" => f_inS("1300-1600")
+    "Custom" => f_inS(fCust)
+    "ICT macros" => inMac and cs <= 900
+    => true
+bool showMac = fSess == "ICT macros" and cs <= 900
+bgcolor(showMac and mShade and inMac ? color.new(mCol, 90) : na, title = "ICT macros")
+string macNm = mac1 ? "London Open" : mac2 ? "London Close" : mac3 ? "NY AM 1" : mac4 ? "NY AM 2" : mac5 ? "NY AM 3" : mac6 ? "NY Lunch" : mac7 ? "NY PM" : "Macro Close"
+var array<label> macL = array.new<label>()
+if showMac and mShade and inMac and not inMac[1]
+    macL.push(label.new(bar_index, high, macNm, color = color.new(color.black, 100), style = label.style_label_down, textcolor = mCol, size = size.tiny, text_font_family = font.family_monospace))
+    while macL.size() > 16
+        macL.shift().delete()
+
+[t15, h15, l15, c15, hh15, ll15, tg15, ph15, pl15, tp15] = request.security(syminfo.tickerid, "15", f_htf(), lookahead = barmerge.lookahead_on)
+[t60, h60, l60, c60, hh60, ll60, tg60, ph60, pl60, tp60] = request.security(syminfo.tickerid, "60", f_htf(), lookahead = barmerge.lookahead_on)
+[t4h, h4h, l4h, c4h, hh4h, ll4h, tg4h, ph4h, pl4h, tp4h] = request.security(syminfo.tickerid, "240", f_htf(), lookahead = barmerge.lookahead_on)
+[tDd, hDd, lDd, cDd, hhDd, llDd, tgDd, phDd, plDd, tpDd] = request.security(syminfo.tickerid, "D", f_htf(), lookahead = barmerge.lookahead_on)
+[pdh, pdl] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+[pwh, pwl] = request.security(syminfo.tickerid, "W", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+string swTf = f_tf(lSwTf)
+[swT, swH, swL, swP] = request.security(syminfo.tickerid, swTf, f_sw(), lookahead = barmerge.lookahead_on)
+
+var array<Hs> hs = array.new<Hs>()
+var array<Ss> ss = array.new<Ss>()
+if barstate.isfirst
+    for i = 0 to 3
+        hs.push(Hs.new(gaps = array.new<Gp>()))
+    for i = 0 to 1
+        ss.push(Ss.new())
+
+f_hsUpd(Hs s, int tick, float h1, float l1, float c1, float h3, float l3, int tg, float ph, float pl, int tp) =>
+    if not na(tick) and tick != s.lastT
+        s.lastT := tick
+        if s.gaps.size() > 0
+            for i = s.gaps.size() - 1 to 0
+                Gp g = s.gaps.get(i)
+                if (g.d == 1 and c1 < g.bot) or (g.d == -1 and c1 > g.top)
+                    s.gaps.remove(i)
+        if not na(ph)
+            s.shP := ph
+            s.shT := tp
+        if not na(pl)
+            s.slP := pl
+            s.slT := tp
+        if l1 > h3
+            s.gaps.push(Gp.new(d = 1, top = l1, bot = h3, b0 = tg, bm = tg))
+        if h1 < l3
+            s.gaps.push(Gp.new(d = -1, top = l3, bot = h1, b0 = tg, bm = tg))
+        while s.gaps.size() > 30
+            s.gaps.shift()
+        int dir = 0
+        int aT = na
+        if not na(s.shT) and (na(s.slT) or s.shT > s.slT)
+            dir := -1
+            aT := s.shT
+        else if not na(s.slT)
+            dir := 1
+            aT := s.slT
+        int b = 0
+        if dir != 0
+            for g in s.gaps
+                if g.d == dir and g.b0 > aT
+                    b := dir
+        s.bias := b
+    true
+
+var int lastHtfB = -100
+var int lastHtfS = -100
+if barstate.isconfirmed
+    if cs < 900
+        f_hsUpd(hs.get(0), t15, h15, l15, c15, hh15, ll15, tg15, ph15, pl15, tp15)
+    if cs < 3600
+        f_hsUpd(hs.get(1), t60, h60, l60, c60, hh60, ll60, tg60, ph60, pl60, tp60)
+    if cs < 14400
+        f_hsUpd(hs.get(2), t4h, h4h, l4h, c4h, hh4h, ll4h, tg4h, ph4h, pl4h, tp4h)
+    if cs < 86400
+        f_hsUpd(hs.get(3), tDd, hDd, lDd, cDd, hhDd, llDd, tgDd, phDd, plDd, tpDd)
+    int hk = fHtfTf == "15m" ? 0 : fHtfTf == "1H" ? 1 : fHtfTf == "4H" ? 2 : 3
+    for g in hs.get(hk).gaps
+        bool live = g.d == 1 ? close >= g.bot : close <= g.top
+        if live and low <= g.top and high >= g.bot
+            if g.d == 1
+                lastHtfB := bar_index
+            else
+                lastHtfS := bar_index
+
+f_biasOf(int k) =>
+    hs.get(k).bias
+
+int biasF = switch fBias
+    "15m" => f_biasOf(0)
+    "1H" => f_biasOf(1)
+    "4H" => f_biasOf(2)
+    "Daily" => f_biasOf(3)
+    "15m + 4H" => f_biasOf(0) == f_biasOf(2) ? f_biasOf(0) : 0
+    "1H + Daily" => f_biasOf(1) == f_biasOf(3) ? f_biasOf(1) : 0
+    => 0
+int fHtfSec = timeframe.in_seconds(f_tf(fHtfTf))
+
+var array<Sw> s1H = array.new<Sw>()
+var array<Sw> s1L = array.new<Sw>()
+var array<Sw> s2H = array.new<Sw>()
+var array<Sw> s2L = array.new<Sw>()
+var array<int> swpB = array.new<int>()
+var array<int> swpS = array.new<int>()
+float p1h = ta.pivothigh(high, 1, 1)
+float p1l = ta.pivotlow(low, 1, 1)
+float p2h = ta.pivothigh(high, 2, 2)
+float p2l = ta.pivotlow(low, 2, 2)
+float p5h = ta.pivothigh(high, 5, 5)
+float p5l = ta.pivotlow(low, 5, 5)
+bool newP2H = false
+bool newP2L = false
+if barstate.isconfirmed
+    if not na(p1h)
+        s1H.push(Sw.new(p1h, bar_index - 1))
+        while s1H.size() > 5
+            s1H.shift()
+    if not na(p1l)
+        s1L.push(Sw.new(p1l, bar_index - 1))
+        while s1L.size() > 5
+            s1L.shift()
+    if not na(p2h)
+        s2H.push(Sw.new(p2h, bar_index - 2))
+        newP2H := true
+        while s2H.size() > 60
+            s2H.shift()
+    if not na(p2l)
+        s2L.push(Sw.new(p2l, bar_index - 2))
+        newP2L := true
+        while s2L.size() > 60
+            s2L.shift()
+    if s1L.size() > 0
+        for i = s1L.size() - 1 to 0
+            Sw s = s1L.get(i)
+            if s.b < bar_index
+                if (low < s.p and close > s.p) or (s.used and close > s.p)
+                    swpB.push(bar_index)
+                    s1L.remove(i)
+                else if s.used
+                    s1L.remove(i)
+                else if low < s.p
+                    s.used := true
+    if s1H.size() > 0
+        for i = s1H.size() - 1 to 0
+            Sw s = s1H.get(i)
+            if s.b < bar_index
+                if (high > s.p and close < s.p) or (s.used and close < s.p)
+                    swpS.push(bar_index)
+                    s1H.remove(i)
+                else if s.used
+                    s1H.remove(i)
+                else if high > s.p
+                    s.used := true
+    while swpB.size() > 10
+        swpB.shift()
+    while swpS.size() > 10
+        swpS.shift()
+
+f_sweepIdx(int d) =>
+    int r = -1
+    array<int> a = d == 1 ? swpB : swpS
+    if a.size() > 0
+        for i = a.size() - 1 to 0
+            if bar_index - a.get(i) <= 10 and a.get(i) >= 0
+                r := i
+                break
+    r
+
+float pdMid = (ta.highest(high, 60) + ta.lowest(low, 60)) / 2
+
+f_filt(int d, float mid, bool chkSess, bool chkSweep, bool chkHtf, bool chkPd) =>
+    string r = ""
+    if fBias != "Off" and biasF != d
+        r := biasF == 0 ? "htf bias neutral" : "htf bias against"
+    else if chkSweep and fSweep and f_sweepIdx(d) < 0
+        r := "no liquidity sweep"
+    else if chkHtf and fHtfTf != "" and fHtfFvg and fHtfSec > cs and bar_index - (d == 1 ? lastHtfB : lastHtfS) > 5
+        r := "not from an htf gap"
+    else if chkPd and fPd and (d == 1 ? mid >= pdMid : mid <= pdMid)
+        r := d == 1 ? "zone in premium" : "zone in discount"
+    r
+
+var array<Lq> lqs = array.new<Lq>()
+
+f_lqDel(Lq q) =>
+    q.ln.delete()
+    q.tl.delete()
+    q.lb.delete()
+    if not na(q.dots)
+        for d in q.dots
+            d.delete()
+    true
+
+f_lqCol(Lq q) =>
+    q.kind == 2 ? cHtfL : q.d == 1 ? cBuy : cSel
+
+f_lqSt(int kind) =>
+    kind == 1 ? line.style_dashed : kind == 2 ? line.style_dotted : line.style_solid
+
+f_lqTxt(Lq q) =>
+    string s = q.nm + (q.kind >= 3 ? " ×" + str.tostring(q.cnt) : "")
+    q.taken ? s + " ✓" : s
+
+f_lqAdd(float p, int d, int kind, string nm, int t0, int born) =>
+    Lq r = na
+    bool dup = false
+    for q in lqs
+        if not q.taken and q.d == d and q.kind == kind and math.abs(q.p - p) <= tk
+            dup := true
+    if not dup and not na(p)
+        Lq q = Lq.new(p = p, d = d, kind = kind, nm = nm, t0 = t0, born = born, dots = array.new<label>())
+        color c = f_lqCol(q)
+        bool pool = kind >= 3
+        q.ln := line.new(t0, p, pool ? time : time + extMs, p, xloc = xloc.bar_time, color = color.new(c, pool ? 10 : 25), style = f_lqSt(kind), width = pool ? 2 : 1)
+        if pool
+            q.lb := label.new(t0, p, f_lqTxt(q), xloc = xloc.bar_time, color = color.new(color.black, 100), style = d == 1 ? label.style_label_down : label.style_label_up, textcolor = c, size = f_sz(sTxt), text_font_family = font.family_monospace)
+        else
+            q.lb := label.new(time + extMs, p, f_lqTxt(q), xloc = xloc.bar_time, color = color.new(color.black, 100), style = label.style_label_left, textcolor = c, size = f_sz(sTxt), text_font_family = font.family_monospace)
+        lqs.push(q)
+        r := q
+        int nT = 0
+        for x in lqs
+            if x.taken
+                nT += 1
+        if lqs.size() > 90 or nT > 30
+            for j = 0 to lqs.size() - 1
+                Lq o = lqs.get(j)
+                if (o.taken or lqs.size() > 90) and not o.held
+                    f_lqDel(o)
+                    lqs.remove(j)
+                    break
+    r
+
+f_dot(Lq q, int b, float p) =>
+    color c = f_lqCol(q)
+    q.dots.push(label.new(b, p, "◯", color = color.new(color.black, 100), style = label.style_label_center, textcolor = c, size = size.small))
+    true
+
+f_replace(int kind, int d, string nm) =>
+    if lqs.size() > 0
+        for j = lqs.size() - 1 to 0
+            Lq o = lqs.get(j)
+            if o.kind == kind and o.d == d and o.nm == nm and not o.taken and not o.held
+                f_lqDel(o)
+                lqs.remove(j)
+    true
+
+f_hiBetween(int a, int b) =>
+    float r = na
+    if a <= b
+        for j = math.max(a, 0) to b
+            float v = high[bar_index - j]
+            r := na(r) ? v : math.max(r, v)
+    r
+
+f_loBetween(int a, int b) =>
+    float r = na
+    if a <= b
+        for j = math.max(a, 0) to b
+            float v = low[bar_index - j]
+            r := na(r) ? v : math.min(r, v)
+    r
+
+f_eq(int d) =>
+    array<Sw> a = d == 1 ? s2H : s2L
+    int n = a.size()
+    if n >= 2
+        Sw r = a.get(n - 1)
+        for i = n - 2 to 0
+            Sw l = a.get(i)
+            if r.b - l.b > 200
+                break
+            bool near = math.abs(r.p - l.p) <= 0.15 * atr
+            bool apart = r.b - l.b >= 5
+            bool ext = d == 1 ? l.p >= r.p : l.p <= r.p
+            if near and apart and ext
+                float between = d == 1 ? f_hiBetween(l.b + 1, r.b - 1) : f_loBetween(l.b + 1, r.b - 1)
+                bool untaken = d == 1 ? between <= l.p : between >= l.p
+                float pull = d == 1 ? f_loBetween(l.b + 1, r.b - 1) : f_hiBetween(l.b + 1, r.b - 1)
+                bool pulled = d == 1 ? l.p - pull >= atr : pull - l.p >= atr
+                float origin = d == 1 ? f_loBetween(l.b - 30, l.b) : f_hiBetween(l.b - 30, l.b)
+                bool moved = math.abs(l.p - origin) >= 2.5 * atr or math.abs(l.p - pull) >= 2.5 * atr
+                if untaken and pulled and moved
+                    Lq ex = na
+                    for q in lqs
+                        if q.kind == 3 and q.d == d and not q.taken and math.abs(q.p - l.p) <= tk
+                            ex := q
+                    if not na(ex)
+                        ex.cnt := ex.cnt + 1
+                        ex.lb.set_text(f_lqTxt(ex))
+                        f_dot(ex, r.b, r.p)
+                    else
+                        Lq q = f_lqAdd(l.p, d, 3, d == 1 ? "EQH" : "EQL", time[bar_index - l.b], l.b)
+                        if not na(q)
+                            q.cnt := 2
+                            q.lb.set_text(f_lqTxt(q))
+                            f_dot(q, l.b, l.p)
+                            f_dot(q, r.b, r.p)
+                    break
+    true
+
+f_tl(int d) =>
+    array<Sw> a = d == 1 ? s2H : s2L
+    int n = a.size()
+    if n >= 3
+        array<Sw> ch = array.new<Sw>()
+        ch.push(a.get(n - 1))
+        for i = n - 2 to 0
+            Sw prv = a.get(i)
+            Sw nxt = ch.last()
+            bool step = d == 1 ? prv.p > nxt.p : prv.p < nxt.p
+            if nxt.b - prv.b <= 20 and step
+                ch.push(prv)
+            else
+                break
+        int k = ch.size()
+        if k >= 3
+            Sw st = ch.last()
+            Sw en = ch.get(0)
+            float slope = (en.p - st.p) / math.max(en.b - st.b, 1)
+            bool shallow = math.abs(slope) <= 0.25 * atr
+            bool lineOk = true
+            for s in ch
+                float y = st.p + slope * (s.b - st.b)
+                if math.abs(s.p - y) > 0.15 * atr
+                    lineOk := false
+            bool clean = d == 1 ? f_hiBetween(st.b + 1, bar_index) <= st.p : f_loBetween(st.b + 1, bar_index) >= st.p
+            if shallow and lineOk and clean
+                Lq ex = na
+                for q in lqs
+                    if q.kind == 4 and q.d == d and not q.taken and math.abs(q.p - st.p) <= tk
+                        ex := q
+                if not na(ex)
+                    ex.cnt := k
+                    ex.lastTouch := en.p
+                    ex.lb.set_text(f_lqTxt(ex))
+                    f_dot(ex, en.b, en.p)
+                else
+                    Lq q = f_lqAdd(st.p, d, 4, "LRLR", time[bar_index - st.b], st.b)
+                    if not na(q)
+                        q.cnt := k
+                        q.lb.set_text(f_lqTxt(q))
+                        for s in ch
+                            f_dot(q, s.b, s.p)
+                        q.lastTouch := en.p
+                        q.tl := line.new(st.b, st.p, en.b, en.p, color = color.new(d == 1 ? cBear : cBull, 50), style = line.style_dotted, width = 1)
+    true
+
+f_sess(Ss s, string rng, string nm) =>
+    bool inNow = f_inS(rng)
+    if inNow and not s.inS
+        s.hi := high
+        s.lo := low
+        s.hiT := time
+        s.loT := time
+    else if inNow
+        if high > s.hi
+            s.hi := high
+            s.hiT := time
+        if low < s.lo
+            s.lo := low
+            s.loT := time
+    if s.inS and not inNow
+        f_replace(1, 1, nm + " H")
+        f_replace(1, -1, nm + " L")
+        f_lqAdd(s.hi, 1, 1, nm + " H", s.hiT, bar_index)
+        f_lqAdd(s.lo, -1, 1, nm + " L", s.loT, bar_index)
+    s.inS := inNow
+    true
+
+f_chartT(float p, int t0, int ms, bool hi) =>
+    int r = t0
+    for k = 0 to 400
+        int tt = time[k]
+        if na(tt) or tt < t0
+            break
+        if tt < t0 + ms and (hi ? high[k] == p : low[k] == p)
+            r := tt
+            break
+    r
+
+var int lastSwT = 0
+if barstate.isconfirmed and timeframe.isintraday
+    if lSess
+        f_sess(ss.get(0), "2000-0200", "Asia")
+        f_sess(ss.get(1), "0300-0900", "London")
+    if lDay and cs < 86400 and not na(pdh) and pdh != pdh[1]
+        f_replace(0, 1, "PDH")
+        f_replace(0, -1, "PDL")
+        f_lqAdd(pdh, 1, 0, "PDH", time, bar_index)
+        f_lqAdd(pdl, -1, 0, "PDL", time, bar_index)
+    if lWeek and not na(pwh) and pwh != pwh[1]
+        f_replace(0, 1, "PWH")
+        f_replace(0, -1, "PWL")
+        f_lqAdd(pwh, 1, 0, "PWH", time, bar_index)
+        f_lqAdd(pwl, -1, 0, "PWL", time, bar_index)
+    if lSw and timeframe.in_seconds(swTf) > cs and not na(swT) and swT != lastSwT
+        lastSwT := swT
+        int ms = timeframe.in_seconds(swTf) * 1000
+        if not na(swH)
+            f_lqAdd(swH, 1, 2, lSwTf + " SH", f_chartT(swH, swP, ms, true), bar_index)
+        if not na(swL)
+            f_lqAdd(swL, -1, 2, lSwTf + " SL", f_chartT(swL, swP, ms, false), bar_index)
+        int nh = 0
+        int nl = 0
+        if lqs.size() > 0
+            for j = lqs.size() - 1 to 0
+                Lq o = lqs.get(j)
+                if o.kind == 2 and not o.taken and not o.held
+                    if o.d == 1
+                        nh += 1
+                        if nh > 3
+                            f_lqDel(o)
+                            lqs.remove(j)
+                    else
+                        nl += 1
+                        if nl > 3
+                            f_lqDel(o)
+                            lqs.remove(j)
+    if lEq and newP2H
+        f_eq(1)
+    if lEq and newP2L
+        f_eq(-1)
+    if lTl and newP2H
+        f_tl(1)
+    if lTl and newP2L
+        f_tl(-1)
+    if lqs.size() > 0
+        for j = lqs.size() - 1 to 0
+            Lq q = lqs.get(j)
+            if not q.taken
+                bool hit = q.d == 1 ? high >= q.p : low <= q.p
+                bool stale = q.kind >= 3 and bar_index - q.born > 200
+                if hit
+                    q.taken := true
+                    q.takenT := time
+                    q.ln.set_x2(time)
+                    if q.kind >= 3
+                        q.ln.set_style(line.style_dashed)
+                        q.ln.set_width(1)
+                        q.ln.set_color(color.new(f_lqCol(q), 35))
+                    else
+                        q.lb.set_x(time)
+                    q.lb.set_text(f_lqTxt(q))
+                else if q.kind == 4 and not q.brk and not na(q.lastTouch)
+                    if q.d == 1 ? high > q.lastTouch : low < q.lastTouch
+                        q.brk := true
+                else if q.kind == 4 and q.brk and (q.d == 1 ? newP2L : newP2H) and not q.held
+                    f_lqDel(q)
+                    lqs.remove(j)
+                    continue
+                if not q.taken and stale and bar_index - q.born == 201
+                    q.ln.set_color(color.new(f_lqCol(q), 70))
+                    q.lb.set_textcolor(color.new(f_lqCol(q), 60))
+                if not q.taken and not stale
+                    if q.kind >= 3
+                        q.ln.set_x2(time)
+                    else
+                        q.ln.set_x2(time + extMs)
+                        q.lb.set_x(time + extMs)
+
+f_target(int d, float en) =>
+    Lq r = na
+    for q in lqs
+        bool typeOn = q.kind == 0 ? (q.nm == "PDH" or q.nm == "PDL" ? lDay : lWeek) : q.kind == 1 ? lSess : q.kind == 2 ? lSw : q.kind == 3 ? lEq : lTl
+        bool fresh = q.kind < 3 or bar_index - q.born <= 200
+        if not q.taken and typeOn and fresh and q.d == d and (d == 1 ? q.p > en : q.p < en)
+            if na(r) or math.abs(q.p - en) < math.abs(r.p - en)
+                r := q
+    r
+
+var array<Zn> zns = array.new<Zn>()
+var array<label> xs = array.new<label>()
+var array<Pl> pls = array.new<Pl>()
+var St st = St.new()
+st.aL := false
+st.aS := false
+
+f_keep(int m, int d) =>
+    int n = switch m
+        0 => d == 1 ? kIfB : kIfS
+        1 => d == 1 ? kBrB : kBrS
+        2 => d == 1 ? kCdB : kCdS
+        3 => d == 1 ? kSbB : kSbS
+        4 => d == 1 ? kMsB : kMsS
+        => d == 1 ? kRjB : kRjS
+    math.min(n, ZCAP)
+
+f_zDraw(Zn z) =>
+    if f_keep(z.mdl, z.d) > 0
+        color c = z.d == 1 ? cBull : cBear
+        z.bx := box.new(z.b0, z.top, z.b1 + 5, z.bot, border_color = color.new(c, z.setup ? 35 : 65), border_width = 1, bgcolor = color.new(c, z.setup ? 82 : 93))
+        z.lb := label.new(z.b1 + 5, (z.top + z.bot) / 2, (z.d == 1 ? "+" : "-") + f_mn(z.mdl), color = color.new(color.black, 100), style = label.style_label_left, textcolor = color.new(c, z.setup ? 0 : 50), size = f_sz(sTxt), text_font_family = font.family_monospace)
+    true
+
+f_zPush(Zn z) =>
+    int keep = f_keep(z.mdl, z.d)
+    if keep > 0
+        zns.push(z)
+        int n = 0
+        for q in zns
+            if q.mdl == z.mdl and q.d == z.d
+                n += 1
+        while n > keep
+            for j = 0 to zns.size() - 1
+                Zn o = zns.get(j)
+                if o.mdl == z.mdl and o.d == z.d
+                    o.bx.delete()
+                    o.lb.delete()
+                    zns.remove(j)
+                    break
+            n -= 1
+    true
+
+f_x(int d, string why) =>
+    if aSkip
+        xs.push(label.new(bar_index, d == 1 ? low : high, "✗", color = color.new(color.black, 100), style = d == 1 ? label.style_label_up : label.style_label_down, textcolor = cDim, size = size.tiny, tooltip = why))
+        while xs.size() > XCAP
+            xs.shift().delete()
+    true
+
+f_plTxt(Pl p) =>
+    string s = (p.d == 1 ? "long " : "short ") + f_mn(p.mdl) + "\nentry " + f_px(p.en) + (p.st == 0 ? " (limit)" : "") + "\nstop " + f_px(p.sl) + "\ntarget " + f_px(p.tp) + " · " + p.tpNm
+    s += "\nrisk " + str.tostring(math.abs(p.en - p.sl) / tk, "#") + " ticks"
+    s += p.n > 0 ? "\nsize " + str.tostring(p.n) + " contracts, $" + str.tostring(math.round(p.rUsd)) : "\none contract risks $" + str.tostring(math.round(p.rUsd)) + (p.micro > 0 ? ", " + str.tostring(p.micro) + " micros fit" : "")
+    s += "\n\n" + CR
+    s
+
+f_plDel(Pl p) =>
+    p.bTp.delete()
+    p.bSl.delete()
+    p.le.delete()
+    p.lb.delete()
+    true
+
+f_plDraw(Pl p) =>
+    f_plDel(p)
+    int x2 = na(p.endB) ? bar_index + 10 : math.max(p.endB, p.b0 + 1)
+    int x1 = p.b0
+    p.bTp := box.new(x1, math.max(p.en, p.tp), x2, math.min(p.en, p.tp), border_color = color.new(cTp, 100), bgcolor = color.new(cTp, p.st >= 4 ? 92 : 84))
+    p.bSl := box.new(x1, math.max(p.en, p.sl), x2, math.min(p.en, p.sl), border_color = color.new(cSl, 100), bgcolor = color.new(cSl, p.st >= 4 ? 92 : 84))
+    p.le := line.new(x1, p.en, x2, p.en, color = color.new(p.d == 1 ? cBull : cBear, 0), style = p.st == 0 ? line.style_dashed : line.style_solid, width = 1)
+    string sz = p.n > 0 ? str.tostring(p.n) + " ct" : "$" + str.tostring(math.round(p.rUsd)) + (p.micro > 0 ? " · " + str.tostring(p.micro) + " micro" : "")
+    string res = switch p.st
+        2 => "✓ +" + str.tostring(p.res, "#.#") + "R · " + p.tpNm
+        3 => "✗ -1R"
+        4 => "missed"
+        5 => "replaced"
+        6 => "expired"
+        => (p.d == 1 ? "▲ " : "▼ ") + f_mn(p.mdl) + " · " + sz
+    p.lb := label.new(x2, p.en, res, color = color.new(color.black, 100), style = label.style_label_left, textcolor = p.st == 3 ? cSl : p.st == 2 ? cTp : p.st >= 4 ? cDim : cTxt, size = f_sz(sTxt), tooltip = f_plTxt(p), text_font_family = font.family_monospace)
+    true
+
+f_plTrim() =>
+    while pls.size() > aShown + 20
+        f_plDel(pls.shift())
+    int n = pls.size()
+    if n > 0
+        for i = 0 to n - 1
+            Pl p = pls.get(i)
+            if i < n - aShown and not p.hid
+                p.hid := true
+                f_plDel(p)
+    true
+
+f_hold(Pl p, bool on) =>
+    for q in lqs
+        if math.abs(q.p - p.tp) <= tk and q.d == p.d
+            q.held := on
+            if on
+                q.ln.set_color(color.new(f_lqCol(q), 60))
+    true
+
+f_msg(Pl p) =>
+    (p.d == 1 ? "Long" : "Short") + " " + f_mn(p.mdl) + " " + syminfo.ticker + " entry " + f_px(p.en) + (p.st == 0 ? " limit" : " market") + " stop " + f_px(p.sl) + " tp " + f_px(p.tp) + " " + p.tpNm + " size " + str.tostring(p.n) + " · " + CR
+
+f_setup(Zn z) =>
+    string why = ""
+    float en = z.d == 1 ? z.top : z.bot
+    bool lim = aEntry == "Zone edge" and (z.d == 1 ? close > z.top : close < z.bot)
+    en := lim ? en : close
+    float sw = z.d == 1 ? z.swing - aTicks * tk : z.swing + aTicks * tk
+    float ze = z.d == 1 ? z.bot - aTicks * tk : z.top + aTicks * tk
+    float sl = aStop == "Swing" and not na(z.swing) and (z.d == 1 ? sw < en : sw > en) ? sw : ze
+    if z.d == 1 ? sl >= en : sl <= en
+        sl := z.d == 1 ? en - aTicks * tk - tk : en + aTicks * tk + tk
+    float risk = math.abs(en - sl)
+    float tp = na
+    string tpNm = ""
+    if aTp == "Fixed R:R"
+        tp := z.d == 1 ? en + aRR * risk : en - aRR * risk
+        tpNm := str.tostring(aRR) + "R"
+    else
+        Lq q = f_target(z.d, en)
+        if na(q)
+            why := "no liquidity to target"
+        else if math.abs(q.p - en) / risk > aMaxR
+            why := "liquidity beyond " + str.tostring(aMaxR) + "R"
+        else
+            tp := q.p
+            tpNm := q.nm
+    if why != ""
+        f_x(z.d, why)
+        if why == "no liquidity to target"
+            if z.d == 1
+                st.warnB := bar_index
+            else
+                st.warnBs := bar_index
+    else
+        if pls.size() > 0
+            for o in pls
+                if o.st == 0 and o.d == z.d
+                    o.st := 5
+                    o.endB := bar_index
+                    f_hold(o, false)
+                    if planOn and not o.hid
+                        f_plDraw(o)
+        float rUsd = risk * pv
+        int n = rUsd > 0 ? int(math.floor(aRisk / rUsd)) : 0
+        bool hasMicro = syminfo.root == "NQ" or syminfo.root == "ES" or syminfo.root == "YM" or syminfo.root == "RTY" or syminfo.root == "GC" or syminfo.root == "CL"
+        int mi = n == 0 and hasMicro ? int(math.floor(aRisk / (rUsd / 10))) : 0
+        Pl p = Pl.new(d = z.d, mdl = z.mdl, en = en, sl = sl, tp = tp, tpNm = tpNm, n = n, micro = mi, rUsd = n > 0 ? n * rUsd : rUsd, st = lim ? 0 : 1, b0 = bar_index, fillB = lim ? na : bar_index)
+        pls.push(p)
+        f_hold(p, true)
+        if planOn
+            f_plDraw(p)
+        f_plTrim()
+        alert(f_msg(p), alert.freq_once_per_bar_close)
+    why == ""
+
+f_cand(int mdl, int d, float top, float bot, int b0, float swing, bool chkSess, bool chkSweep, bool chkHtf, bool chkPd, bool isSetup) =>
+    Zn z = Zn.new(mdl = mdl, d = d, top = top, bot = bot, b0 = b0, b1 = bar_index, swing = swing)
+    bool made = false
+    if isSetup and (not chkSess or inSes)
+        string why = f_filt(d, (top + bot) / 2, chkSess, chkSweep, chkHtf, chkPd)
+        if why != ""
+            f_x(d, why)
+            st.nSkip := st.nSkip + 1
+        else
+            z.setup := true
+            if fSweep and chkSweep
+                int si = f_sweepIdx(d)
+                if si >= 0
+                    if d == 1
+                        swpB.set(si, -1000)
+                    else
+                        swpS.set(si, -1000)
+            made := f_setup(z)
+            st.nSetup := st.nSetup + 1
+            if made
+                if d == 1
+                    st.aL := true
+                else
+                    st.aS := true
+    if z.setup or allZones
+        f_zDraw(z)
+        f_zPush(z)
+    made
+
+bool bGap = low > high[2] and close[1] > high[2]
+bool sGap = high < low[2] and close[1] < low[2]
+var array<Gp> gps = array.new<Gp>()
+if barstate.isconfirmed
+    if bGap
+        gps.push(Gp.new(d = 1, top = low, bot = high[2], b0 = bar_index - 2, bm = bar_index - 1))
+    if sGap
+        gps.push(Gp.new(d = -1, top = low[2], bot = high, b0 = bar_index - 2, bm = bar_index - 1))
+    while gps.size() > 150
+        gps.shift()
+
+f_lastSw(array<Sw> a, int beforeB) =>
+    int r = -1
+    int n = a.size()
+    if n > 0
+        for i = n - 1 to 0
+            if a.get(i).b < beforeB
+                r := a.get(i).b
+                break
+    r
+
+f_singular(Gp g) =>
+    int leg = f_lastSw(g.d == 1 ? s2L : s2H, g.b0 + 1)
+    int n = 0
+    for x in gps
+        if x.d == g.d and x.b0 >= leg and x.b0 <= bar_index
+            n += 1
+    n <= 1
+
+if barstate.isconfirmed and onIfvg and gps.size() > 0
+    for g in gps
+        if not g.inv and bar_index - g.bm <= 5 and bar_index > g.bm + 1
+            bool thru = g.d == 1 ? close < g.bot : close > g.top
+            if thru
+                g.inv := true
+                int nd = -g.d
+                bool ok = mIfvg == "On" or f_singular(g)
+                bool htfOk = not fHtfFvg or fHtfSec <= cs or bar_index - (nd == 1 ? lastHtfB : lastHtfS) <= 5
+                if ok and htfOk
+                    float sw = nd == -1 ? f_hiBetween(g.b0, bar_index) : f_loBetween(g.b0, bar_index)
+                    f_cand(0, nd, g.top, g.bot, g.b0, sw, true, true, false, true, true)
+
+f_breaker(int d) =>
+    array<Sw> hs2 = d == 1 ? s2H : s2L
+    array<Sw> ls2 = d == 1 ? s2L : s2H
+    if hs2.size() > 0 and ls2.size() > 0
+        Sw h = hs2.last()
+        bool brk = d == 1 ? close > h.p and close[1] <= h.p : close < h.p and close[1] >= h.p
+        bool fresh = d == 1 ? h.b != st.usedH : h.b != st.usedL
+        if brk and fresh
+            int l1b = f_lastSw(ls2, h.b)
+            if l1b >= 0
+                float l1 = d == 1 ? low[bar_index - l1b] : high[bar_index - l1b]
+                float l2 = d == 1 ? f_loBetween(h.b + 1, bar_index) : f_hiBetween(h.b + 1, bar_index)
+                int l2b = h.b + 1
+                for j = h.b + 1 to bar_index
+                    if (d == 1 ? low[bar_index - j] : high[bar_index - j]) == l2
+                        l2b := j
+                        break
+                if d == 1 ? l2 < l1 : l2 > l1
+                    int e = h.b
+                    for j = 0 to 3
+                        int k = h.b - j
+                        bool up = d == 1 ? close[bar_index - k] > open[bar_index - k] : close[bar_index - k] < open[bar_index - k]
+                        if up
+                            e := k
+                            break
+                    int s = e
+                    for j = 1 to 15
+                        int k = e - j
+                        bool up = d == 1 ? close[bar_index - k] > open[bar_index - k] : close[bar_index - k] < open[bar_index - k]
+                        if up
+                            s := k
+                        else
+                            break
+                    float top = f_hiBetween(s, e)
+                    float bot = f_loBetween(s, e)
+                    if top - bot >= 5
+                        bool uni = mBrk != "Unicorn"
+                        if not uni
+                            for g in gps
+                                if g.d == d and g.b0 > l2b and g.top - g.bot >= 2 and g.bot <= top and g.top >= bot
+                                    bool closed = d == 1 ? f_loBetween(g.bm + 2, bar_index) < g.bot : f_hiBetween(g.bm + 2, bar_index) > g.top
+                                    if not closed or g.bm + 2 > bar_index
+                                        uni := true
+                        if d == 1
+                            st.usedH := h.b
+                        else
+                            st.usedL := h.b
+                        if uni
+                            f_cand(1, d, top, bot, s, l2, true, true, true, true, true)
+    true
+
+if barstate.isconfirmed and onBrk
+    f_breaker(1)
+    f_breaker(-1)
+
+var float bOrg = na
+var float bExt = na
+var int bOrgB = na
+var float sOrg = na
+var float sExt = na
+var int sOrgB = na
+var int lastCd = 0
+var float lastCdLv = na
+var bool lastCdLive = false
+if barstate.isconfirmed and onCisd
+    if not na(bOrg)
+        bExt := math.min(bExt, low)
+    if not na(sOrg)
+        sExt := math.max(sExt, high)
+    if lastCdLive and (lastCd == 1 ? close < lastCdLv : close > lastCdLv)
+        lastCdLive := false
+    bool firedB = not na(bOrg) and close > bOrg
+    bool firedS = not na(sOrg) and close < sOrg
+    if firedB
+        bool two = lastCd == 1 and lastCdLive and bOrg > lastCdLv
+        f_cand(2, 1, bOrg, bExt, bOrgB, bExt, true, true, true, true, mCisd == "On" or two)
+        lastCd := 1
+        lastCdLv := bOrg
+        lastCdLive := true
+        bOrg := na
+    if firedS
+        bool two = lastCd == -1 and lastCdLive and sOrg < lastCdLv
+        f_cand(2, -1, sExt, sOrg, sOrgB, sExt, true, true, true, true, mCisd == "On" or two)
+        lastCd := -1
+        lastCdLv := sOrg
+        lastCdLive := true
+        sOrg := na
+    if close < open and close[1] > open[1]
+        bOrg := open
+        bExt := low
+        bOrgB := bar_index
+    if close > open and close[1] < open[1]
+        sOrg := open
+        sExt := high
+        sOrgB := bar_index
+
+var array<Zn> sbs = array.new<Zn>()
+if barstate.isconfirmed and onSb
+    float t0 = math.max(open, close)
+    float b0 = math.min(open, close)
+    float t1 = math.max(open[1], close[1])
+    float b1 = math.min(open[1], close[1])
+    float t2 = math.max(open[2], close[2])
+    float b2 = math.min(open[2], close[2])
+    bool bu = b1 > t2 and b0 > t1
+    bool be = t1 < b2 and t0 < b1
+    bool aBu = bu and close > open and close[1] > open[1] and close[2] > open[2] and t1 - b1 >= 0.5 * (high[1] - low[1])
+    bool aBe = be and close < open and close[1] < open[1] and close[2] < open[2] and t1 - b1 >= 0.5 * (high[1] - low[1])
+    bool okBu = mSb == "A+ only" ? aBu : bu
+    bool okBe = mSb == "A+ only" ? aBe : be
+    if mSb == "Inverse"
+        if sbs.size() > 0
+            for j = sbs.size() - 1 to 0
+                Zn z = sbs.get(j)
+                if bar_index - z.b1 > 10
+                    sbs.remove(j)
+                else if z.d == 1 ? close < z.bot : close > z.top
+                    float sw = z.d == 1 ? f_hiBetween(z.b0, bar_index) : f_loBetween(z.b0, bar_index)
+                    f_cand(3, -z.d, z.top, z.bot, z.b0, sw, true, true, true, true, true)
+                    sbs.remove(j)
+        if bu
+            sbs.push(Zn.new(mdl = 3, d = 1, top = t1, bot = b1, b0 = bar_index - 1, b1 = bar_index))
+        if be
+            sbs.push(Zn.new(mdl = 3, d = -1, top = t1, bot = b1, b0 = bar_index - 1, b1 = bar_index))
+    else
+        if okBu
+            f_cand(3, 1, t1, b1, bar_index - 1, low[2], true, true, true, true, true)
+        if okBe
+            f_cand(3, -1, t1, b1, bar_index - 1, high[2], true, true, true, true, true)
+
+var float sh5 = na
+var int sh5b = na
+var float sl5 = na
+var int sl5b = na
+var int mState = 0
+var int mDir = 0
+var int mBar = na
+var float mStart = na
+var bool mOk = false
+var string mWhy = ""
+var bool mOut = false
+if barstate.isconfirmed and onMss
+    if not na(p5h)
+        sh5 := p5h
+        sh5b := bar_index - 5
+    if not na(p5l)
+        sl5 := p5l
+        sl5b := bar_index - 5
+    if mDir != 0
+        if bar_index - mBar > 10 or (mDir == 1 ? close < mStart : close > mStart)
+            mDir := 0
+        else
+            bool g = mDir == 1 ? bGap : sGap
+            float gT = mDir == 1 ? low : low[2]
+            float gB = mDir == 1 ? high[2] : high
+            if g and gT - gB >= 0.15 * atr and bar_index > mBar
+                float sw = mDir == 1 ? low[2] : high[2]
+                if mOut
+                    f_cand(4, mDir, gT, gB, bar_index - 2, sw, false, false, false, true, false)
+                else if mWhy != ""
+                    f_x(mDir, mWhy)
+                    Zn z = Zn.new(mdl = 4, d = mDir, top = gT, bot = gB, b0 = bar_index - 2, b1 = bar_index)
+                    if allZones
+                        f_zDraw(z)
+                        f_zPush(z)
+                else
+                    f_cand(4, mDir, gT, gB, bar_index - 2, sw, false, false, false, true, mOk)
+                mDir := 0
+    bool upB = not na(sh5) and close > sh5 and close[1] <= sh5
+    bool dnB = not na(sl5) and close < sl5 and close[1] >= sl5
+    if upB
+        if mState == -1
+            mDir := 1
+            mBar := bar_index
+            mStart := sl5
+            mOk := mMss == "On" or close - open >= atr
+            mOut := not inSes
+            mWhy := mOut ? "" : f_filt(1, close, true, true, true, false)
+            if mWhy == "" and fSweep
+                int si = f_sweepIdx(1)
+                if si >= 0
+                    swpB.set(si, -1000)
+        mState := 1
+        sh5 := na
+    if dnB
+        if mState == 1
+            mDir := -1
+            mBar := bar_index
+            mStart := sh5
+            mOk := mMss == "On" or open - close >= atr
+            mOut := not inSes
+            mWhy := mOut ? "" : f_filt(-1, close, true, true, true, false)
+            if mWhy == "" and fSweep
+                int si = f_sweepIdx(-1)
+                if si >= 0
+                    swpS.set(si, -1000)
+        mState := -1
+        sl5 := na
+
+float mv15 = ta.highest(high, 15) - ta.lowest(low, 15)
+bool paintB = false
+bool paintS = false
+if barstate.isconfirmed and onRej
+    int dk = time("D")
+    bool oneDay = dk == dk[1] and dk == dk[2] and dk == dk[3]
+    bool gb = low[1] > high[3] and close[2] > high[3]
+    bool gs = high[1] < low[3] and close[2] < low[3]
+    float mv = mv15[1]
+    bool strong = mv >= 3 * atr[1] or math.abs(close[2] - open[2]) >= 1.5 * atr[1]
+    if gb and oneDay and low[1] - high[3] >= 0.1 * atr[1] and strong
+        float gT = low[1]
+        float gB = high[3]
+        if low <= gT and low >= gB and math.min(open, close) > gT
+            paintB := true
+            f_cand(5, 1, gT, gB, bar_index - 3, low, true, true, true, true, true)
+    if gs and oneDay and low[3] - high[1] >= 0.1 * atr[1] and strong
+        float gT = low[3]
+        float gB = high[1]
+        if high >= gB and high <= gT and math.max(open, close) < gB
+            paintS := true
+            f_cand(5, -1, gT, gB, bar_index - 3, high, true, true, true, true, true)
+barcolor(paintB or paintS ? cRej : na, title = "FVG rejection candle")
+
+if barstate.isconfirmed and zns.size() > 0
+    for j = zns.size() - 1 to 0
+        Zn z = zns.get(j)
+        if not z.mit
+            bool m = z.d == 1 ? close < z.bot : close > z.top
+            if m
+                z.mit := true
+                if aHideMit and not z.setup
+                    z.bx.delete()
+                    z.lb.delete()
+                    zns.remove(j)
+                    continue
+                z.bx.set_right(bar_index)
+                z.lb.set_x(bar_index)
+            else if bar_index - z.b1 <= 50
+                z.bx.set_right(bar_index + 1)
+                z.lb.set_x(bar_index + 1)
+
+if barstate.isconfirmed and pls.size() > 0
+    for p in pls
+        if (p.st == 0 or p.st == 1) and bar_index > p.b0
+            bool chg = false
+            if p.st == 0
+                bool tpFirst = p.d == 1 ? high >= p.tp : low <= p.tp
+                bool fill = p.d == 1 ? low <= p.en : high >= p.en
+                if fill
+                    p.st := 1
+                    p.fillB := bar_index
+                    chg := true
+                    if aUpd
+                        alert(f_mn(p.mdl) + " limit filled " + f_px(p.en) + " · " + CR, alert.freq_once_per_bar_close)
+                else if tpFirst and bar_index > p.b0
+                    p.st := 4
+                else if bar_index - p.b0 >= 20
+                    p.st := 6
+            if p.st == 1
+                bool slHit = p.d == 1 ? low <= p.sl : high >= p.sl
+                bool tpHit = bar_index > p.fillB and (p.d == 1 ? high >= p.tp : low <= p.tp)
+                if slHit
+                    p.st := 3
+                    p.res := -1
+                else if tpHit
+                    p.st := 2
+                    p.res := math.abs(p.tp - p.en) / math.abs(p.en - p.sl)
+            if p.st >= 2
+                p.endB := bar_index
+                f_hold(p, false)
+                chg := true
+                if aUpd
+                    string o = p.st == 2 ? "target hit" : p.st == 3 ? "stopped" : p.st == 4 ? "missed" : "expired"
+                    alert(f_mn(p.mdl) + " " + o + " · " + CR, alert.freq_once_per_bar_close)
+            if chg and planOn and not p.hid
+                f_plDraw(p)
+            else if planOn and not p.hid and p.st <= 1
+                p.bTp.set_right(bar_index + 10)
+                p.bSl.set_right(bar_index + 10)
+                p.le.set_x2(bar_index + 10)
+                p.lb.set_x(bar_index + 10)
+    f_plTrim()
+
+alertcondition(st.aL, "Long setup", "ISB long setup {{ticker}} @ {{close}} · " + CR)
+alertcondition(st.aS, "Short setup", "ISB short setup {{ticker}} @ {{close}} · " + CR)
+
+f_near(int d) =>
+    Lq r = na
+    for q in lqs
+        if not q.taken and q.d == d and (d == 1 ? q.p > close : q.p < close) and (q.kind < 3 or bar_index - q.born <= 200)
+            if na(r) or math.abs(q.p - close) < math.abs(r.p - close)
+                r := q
+    r
+
+f_arrow(int b) =>
+    b == 1 ? "▲" : b == -1 ? "▼" : "–"
+
+var box hfB = na
+var box hfS = na
+if barstate.islast
+    hfB.delete()
+    hfS.delete()
+    if fHtfFvg and fHtfSec > cs
+        int hk2 = fHtfTf == "15m" ? 0 : fHtfTf == "1H" ? 1 : fHtfTf == "4H" ? 2 : 3
+        Gp gb = na
+        Gp gs = na
+        for g in hs.get(hk2).gaps
+            if g.d == 1
+                gb := g
+            else
+                gs := g
+        if not na(gb)
+            hfB := box.new(gb.b0, gb.top, time, gb.bot, xloc = xloc.bar_time, border_color = color.new(cBull, 70), bgcolor = color.new(cBull, 92), text = fHtfTf + " FVG", text_size = size.tiny, text_color = color.new(cBull, 40), text_halign = text.align_right, text_valign = text.align_bottom)
+        if not na(gs)
+            hfS := box.new(gs.b0, gs.top, time, gs.bot, xloc = xloc.bar_time, border_color = color.new(cBear, 70), bgcolor = color.new(cBear, 92), text = fHtfTf + " FVG", text_size = size.tiny, text_color = color.new(cBear, 40), text_halign = text.align_right, text_valign = text.align_top)
+
+f_dRow(table t, int r, string k, string v, color vc, string sz, string tip) =>
+    t.cell(0, r, k, text_color = color.new(cTxt, 35), text_size = sz, text_halign = text.align_left, text_valign = text.align_top, text_font_family = font.family_monospace)
+    t.cell(1, r, v, text_color = vc, bgcolor = color.new(#9598A1, 88), text_size = sz, text_halign = text.align_left, tooltip = tip, text_font_family = font.family_monospace)
+    true
+
+var table db = na
+if barstate.islast and aDash
+    string rs = f_sz(aDashSz)
+    if na(db)
+        db := table.new(aDashPos == "Top left" ? position.top_left : aDashPos == "Bottom right" ? position.bottom_right : aDashPos == "Bottom left" ? position.bottom_left : position.top_right, 2, 13, bgcolor = color.new(color.black, 100), frame_width = 0, border_width = 1, border_color = color.new(color.black, 100))
+    db.clear(0, 0, 1, 12)
+    db.cell(0, 0, "ISB" + MARK, text_color = cTxt, text_size = rs, text_halign = text.align_left, tooltip = CR, text_font_family = font.family_monospace)
+    db.cell(1, 0, aTp == "Liquidity" ? "liquidity tp · " + str.tostring(aMaxR) + "R max" : str.tostring(aRR) + "R fixed", text_color = color.new(cTxt, 35), text_size = rs, text_halign = text.align_left, text_font_family = font.family_monospace)
+    string bTx = fBias != "Off" ? f_arrow(biasF) + " " + (biasF == 1 ? "bullish" : biasF == -1 ? "bearish" : "neutral") + " · " + fBias : "1H " + f_arrow(f_biasOf(1)) + "  4H " + f_arrow(f_biasOf(2)) + "  D " + f_arrow(f_biasOf(3))
+    f_dRow(db, 1, "Bias", bTx, fBias == "Off" ? cTxt : biasF == 1 ? cBull : biasF == -1 ? cBear : cDim, rs, "htf orderflow: latest swing leg holding an open gap the same way")
+    array<string> ml = array.new<string>()
+    if onIfvg
+        ml.push(mIfvg == "Singular" ? "IFVG S" : "IFVG")
+    if onBrk
+        ml.push(mBrk == "Unicorn" ? "UNI" : "BRKR")
+    if onCisd
+        ml.push(mCisd == "2X" ? "CISD 2X" : "CISD")
+    if onSb
+        ml.push(mSb == "A+ only" ? "SB A+" : mSb == "Inverse" ? "SB inv" : "SB")
+    if onMss
+        ml.push(mMss == "Displaced" ? "MSS disp" : "MSS")
+    if onRej
+        ml.push("FVG")
+    f_dRow(db, 2, "Models", ml.size() == 0 ? "none" : ml.join(" · "), cTxt, rs, "entry models in use")
+    Lq up = f_near(1)
+    Lq dn = f_near(-1)
+    f_dRow(db, 3, "Above", na(up) ? "none" : up.nm + "  " + f_px(up.p), na(up) ? cDim : cBuy, rs, "nearest untaken buyside level")
+    f_dRow(db, 4, "Below", na(dn) ? "none" : dn.nm + "  " + f_px(dn.p), na(dn) ? cDim : cSel, rs, "nearest untaken sellside level")
+    int r = 5
+    if fSess != "Off"
+        string sn = fSess == "ICT macros" ? (inMac ? macNm : "outside") : fSess
+        f_dRow(db, r, "Session", (inSes ? "in · " : "out · ") + sn, inSes ? cTxt : cDim, rs, "setups outside the session are not marked")
+        r += 1
+    if fSweep
+        bool lr = f_sweepIdx(1) >= 0
+        bool sr = f_sweepIdx(-1) >= 0
+        f_dRow(db, r, "Sweep", lr and sr ? "long + short ready" : lr ? "long ready" : sr ? "short ready" : "none", lr or sr ? cTxt : cDim, rs, "an unused sweep in the last 10 bars")
+        r += 1
+    if fHtfFvg
+        bool hb = bar_index - lastHtfB <= 5
+        bool hsS = bar_index - lastHtfS <= 5
+        f_dRow(db, r, "HTF FVG", fHtfTf + (hb ? " · in bull gap" : hsS ? " · in bear gap" : " · outside"), hb or hsS ? cTxt : cDim, rs, "price reached an open gap of this timeframe in the last 5 bars")
+        r += 1
+    if fPd
+        f_dRow(db, r, "P / D", close < pdMid ? "discount" : "premium", cTxt, rs, "price against the middle of the last 60 bars")
+        r += 1
+    int nOpen = 0
+    for p in pls
+        if p.st <= 1
+            nOpen += 1
+    f_dRow(db, r, "Plans", str.tostring(nOpen) + " live · " + str.tostring(st.nSetup) + " setups · " + str.tostring(st.nSkip) + " skipped", cTxt, rs, "setups and filter skips in history")
+    r += 1
+    if aTp == "Liquidity"
+        bool wB = na(up) or bar_index - st.warnB <= 20
+        bool wS = na(dn) or bar_index - st.warnBs <= 20
+        if wB or wS
+            f_dRow(db, r, "⚠", wB and wS ? "no target either side" : wB ? "no long target" : "no short target", #FFA726, rs, "setups that way are skipped until a level forms")
+            r += 1
+    db.cell(0, r, "free · " + HANDLE + " on X", text_color = color.new(cTxt, 50), text_size = size.tiny, text_halign = text.align_left, tooltip = CR, text_font_family = font.family_monospace)

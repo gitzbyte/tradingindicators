@@ -1,0 +1,332 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+indicator("Developed Volume Profile Plus", "DVP+ | @arleay", overlay = true, max_boxes_count = 500, max_lines_count = 150, max_labels_count = 150, dynamic_requests = true)
+
+const string NY = "America/New_York"
+bool iD = input.bool(true, "Previous day", group = "Periods")
+bool iW = input.bool(false, "Previous week", group = "Periods")
+bool iM = input.bool(false, "Previous month", group = "Periods")
+bool i5 = input.bool(true, "5 completed sessions", group = "Periods")
+bool iLong = input.bool(false, "20 / 30 completed sessions", group = "Periods")
+int iLongDays = input.int(20, "Long rolling window", options = [20, 30], group = "Periods")
+int iDays = input.int(1, "Daily profiles kept", minval = 1, maxval = 5, group = "History")
+int iWeeks = input.int(1, "Weekly profiles kept", minval = 1, maxval = 3, group = "History")
+bool iExtendHistory = input.bool(false, "Extend older daily / weekly levels", group = "History")
+int iArchive = input.int(55, "Completed sessions stored", minval = 35, maxval = 65, group = "History")
+int iTicks = input.int(4, "Accumulation row (ticks)", minval = 1, maxval = 1000, group = "Calculation")
+int iRows = input.int(300, "Profile rows", minval = 32, maxval = 500, group = "Calculation")
+float iVA = input.float(70, "Value area (%)", minval = 50, maxval = 95, group = "Calculation")
+float iNodeRatio = input.float(1.35, "HVN minimum / average volume", minval = 1, step = 0.05, group = "Calculation")
+float iNodeEdge = input.float(0.85, "HVN shoulder fraction", minval = 0.1, maxval = 0.95, step = 0.05, group = "Calculation")
+int iNodes = input.int(3, "HVNs per profile", minval = 1, maxval = 5, group = "Calculation")
+bool iDH = input.bool(true, "Day histogram", group = "Components")
+bool iDL = input.bool(true, "Day POC / VA levels", group = "Components")
+bool iDN = input.bool(true, "Day HVNs", group = "Components")
+bool iWH = input.bool(true, "Week histogram", group = "Components")
+bool iWL = input.bool(true, "Week POC / VA levels", group = "Components")
+bool iWN = input.bool(true, "Week HVNs", group = "Components")
+bool iMH = input.bool(true, "Month histogram", group = "Components")
+bool iML = input.bool(true, "Month POC / VA levels", group = "Components")
+bool iMN = input.bool(true, "Month HVNs", group = "Components")
+bool i5H = input.bool(true, "5-day histogram", group = "Components")
+bool i5L = input.bool(true, "5-day POC / VA levels", group = "Components")
+bool i5N = input.bool(true, "5-day HVNs", group = "Components")
+bool iLH = input.bool(true, "Long rolling histogram", group = "Components")
+bool iLL = input.bool(true, "Long rolling POC / VA levels", group = "Components")
+bool iLN = input.bool(true, "Long rolling HVNs", group = "Components")
+float iWidth = input.float(25, "Histogram width (% of profile period)", minval = 1, maxval = 100, step = 1, group = "Layout")
+float iRowGap = input.float(8, "Histogram row gap (%)", minval = 0, maxval = 50, step = 1, group = "Layout")
+int iAhead = input.int(8, "Right endpoint ahead (chart bars)", minval = 0, maxval = 50, group = "Layout")
+float iNodeSize = input.float(1, "HVN height multiplier", minval = 0.1, maxval = 3, step = 0.1, group = "Layout")
+string iNodeShape = input.string("Zone", "HVN shape", options = ["Zone", "Midline"], group = "Layout")
+bool iLabels = input.bool(true, "Labels", group = "Style")
+bool iPrices = input.bool(false, "Price text", group = "Style")
+string iText = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = "Style")
+int iFill = input.int(45, "Value histogram transparency", minval = 0, maxval = 95, group = "Style")
+int iZone = input.int(88, "HVN transparency", minval = 0, maxval = 98, group = "Style")
+color iDC = input.color(#568AA9, "Day", group = "Style")
+color iWC = input.color(#A7845B, "Week", group = "Style")
+color iMC = input.color(#9A6B9C, "Month", group = "Style")
+color i5C = input.color(#4F8580, "5-day", group = "Style")
+color iLC = input.color(#8B8059, "20 / 30-day", group = "Style")
+bool iPanel = input.bool(false, "Data status panel", group = "Style")
+
+type Session
+    int key
+    int week
+    int month
+    int first
+    int finish
+    bool full
+    map<int, float> bins
+    bool closed = false
+
+type Profile
+    string family
+    int first
+    int finish
+    float bottom
+    float step
+    array<float> rows
+    int poc
+    int val
+    int vah
+    array<float> nodeLo
+    array<float> nodeHi
+
+type State
+    Session day = na
+    int seen = na
+    int week = na
+    int month = na
+    bool weekKnown = false
+    bool monthKnown = false
+
+var State state = State.new()
+var array<Session> sessions = array.new<Session>()
+var array<Profile> profiles = array.new<Profile>()
+var array<box> boxes = array.new<box>()
+var array<line> lines = array.new<line>()
+var array<label> labels = array.new<label>()
+float binSize = syminfo.mintick * iTicks
+int chartMs = int(timeframe.in_seconds() * 1000)
+bool chartOK = timeframe.isintraday and timeframe.in_seconds() >= 60
+
+f_size() =>
+    switch iText
+        "Tiny" => size.tiny
+        "Normal" => size.normal
+        "Large" => size.large
+        "Huge" => size.huge
+        => size.small
+
+f_store(string family, int firstIndex, int lastIndex) =>
+    map<int, float> combined = map.new<int, float>()
+    for idx = firstIndex to lastIndex
+        Session d = array.get(sessions, idx)
+        for [key, value] in d.bins
+            map.put(combined, key, nz(map.get(combined, key)) + value)
+    array<int> keys = map.keys(combined)
+    if array.size(keys) > 0
+        int minimum = array.min(keys)
+        int maximum = array.max(keys)
+        int calcRows = math.min(iRows, maximum - minimum + 1)
+        float bottom = minimum * binSize
+        float step = math.max(binSize, (maximum - minimum + 1) * binSize / calcRows)
+        array<float> raw = array.new<float>(calcRows, 0)
+        for [key, value] in combined
+            int row = math.min(calcRows - 1, int(math.floor(((key + 0.5) * binSize - bottom) / step)))
+            array.set(raw, row, array.get(raw, row) + value)
+        float total = array.sum(raw)
+        if total > 0
+            int poc = array.indexof(raw, array.max(raw))
+            int lo = poc
+            int hi = poc
+            float value = array.get(raw, poc)
+            while value < total * iVA / 100 and (lo > 0 or hi < calcRows - 1)
+                float below = lo > 0 ? array.get(raw, lo - 1) : -1
+                float above = hi < calcRows - 1 ? array.get(raw, hi + 1) : -1
+                if above >= below and hi < calcRows - 1
+                    hi += 1
+                    value += array.get(raw, hi)
+                else
+                    lo -= 1
+                    value += array.get(raw, lo)
+            array<float> smooth = array.new<float>(calcRows, 0)
+            for n = 0 to calcRows - 1
+                array.set(smooth, n, (array.get(raw, math.max(0, n - 1)) + 2 * array.get(raw, n) + array.get(raw, math.min(calcRows - 1, n + 1))) / 4)
+            array<float> nodeLo = array.new<float>()
+            array<float> nodeHi = array.new<float>()
+            array<int> ranked = array.sort_indices(smooth, order.descending)
+            for n in ranked
+                float peak = array.get(smooth, n)
+                bool localPeak = n > 0 and n < calcRows - 1 and peak >= array.get(smooth, n - 1) and peak >= array.get(smooth, n + 1)
+                if localPeak and peak >= total / calcRows * iNodeRatio and array.size(nodeLo) < iNodes
+                    int a = n
+                    int b = n
+                    while a > 0 and array.get(smooth, a - 1) >= peak * iNodeEdge
+                        a -= 1
+                    while b < calcRows - 1 and array.get(smooth, b + 1) >= peak * iNodeEdge
+                        b += 1
+                    float lower = bottom + a * step
+                    float upper = bottom + (b + 1) * step
+                    bool duplicate = false
+                    if array.size(nodeLo) > 0
+                        for j = 0 to array.size(nodeLo) - 1
+                            if lower <= array.get(nodeHi, j) and upper >= array.get(nodeLo, j)
+                                duplicate := true
+                    if not duplicate
+                        array.push(nodeLo, lower)
+                        array.push(nodeHi, upper)
+            Session firstDay = array.get(sessions, firstIndex)
+            Session lastDay = array.get(sessions, lastIndex)
+            int n = array.size(profiles) - 1
+            while n >= 0
+                Profile old = array.get(profiles, n)
+                if old.family == family and old.finish == lastDay.finish
+                    array.remove(profiles, n)
+                n -= 1
+            array.push(profiles, Profile.new(family, firstDay.first, lastDay.finish, bottom, step, raw, poc, lo, hi, nodeLo, nodeHi))
+            int limit = family == "PD" ? iDays : family == "PW" ? iWeeks : 1
+            int count = 0
+            for p in profiles
+                if p.family == family
+                    count += 1
+            while count > limit
+                int idx = 0
+                while array.get(profiles, idx).family != family
+                    idx += 1
+                array.remove(profiles, idx)
+                count -= 1
+    true
+
+f_group(bool monthly, int key, string name) =>
+    int first = na
+    int last = na
+    if array.size(sessions) > 0
+        for n = 0 to array.size(sessions) - 1
+            Session d = array.get(sessions, n)
+            if (monthly ? d.month : d.week) == key
+                first := na(first) ? n : first
+                last := n
+    if not na(first) and (first > 0 or array.size(sessions) < iArchive)
+        f_store(name, first, last)
+    true
+
+f_complete(Session d) =>
+    if not d.closed
+        d.closed := true
+        if d.full and map.size(d.bins) > 0
+            array.push(sessions, d)
+            while array.size(sessions) > iArchive
+                array.shift(sessions)
+            int last = array.size(sessions) - 1
+            if iD
+                f_store("PD", last, last)
+            if i5 and array.size(sessions) >= 5
+                f_store("5D", last - 4, last)
+            if iLong and array.size(sessions) >= iLongDays
+                f_store(str.tostring(iLongDays) + "D", last - iLongDays + 1, last)
+            if iW and state.weekKnown and dayofweek(d.key, NY) == dayofweek.friday
+                f_group(false, d.week, "PW")
+    true
+
+f_minute(int stamp, int finish, float highPrice, float lowPrice, float vol) =>
+    if not na(stamp) and (na(state.seen) or stamp > state.seen)
+        int key = timestamp(NY, year(stamp, NY), month(stamp, NY), dayofmonth(stamp, NY) + (hour(stamp, NY) >= 17 ? 1 : 0), 17, 0)
+        int wk = year(key, NY) * 100 + weekofyear(key, NY)
+        int mo = year(key, NY) * 100 + month(key, NY)
+        if na(state.day) or state.day.key != key
+            bool hadDay = not na(state.day)
+            if hadDay
+                f_complete(state.day)
+            if not na(state.week) and wk != state.week
+                if iW and state.weekKnown
+                    f_group(false, state.week, "PW")
+                state.weekKnown := true
+            if not na(state.month) and mo != state.month
+                if iM and state.monthKnown
+                    f_group(true, state.month, "M")
+                state.monthKnown := true
+            state.week := wk
+            state.month := mo
+            bool full = hadDay or (hour(stamp, NY) == 18 and minute(stamp, NY) == 0)
+            state.day := Session.new(key, wk, mo, stamp, key, full, map.new<int, float>())
+        if not state.day.closed and not na(vol) and vol > 0
+            int first = int(math.floor(lowPrice / binSize))
+            int last = int(math.floor(highPrice / binSize))
+            if last - first > 5000 or map.size(state.day.bins) > 20000
+                runtime.error("Increase Accumulation row ticks: source range exceeds the storage limit.")
+            float span = highPrice - lowPrice
+            for row = first to last
+                float overlap = span > 0 ? math.max(0, math.min(highPrice, (row + 1) * binSize) - math.max(lowPrice, row * binSize)) / span : 1
+                map.put(state.day.bins, row, nz(map.get(state.day.bins, row)) + vol * overlap)
+        if finish >= key
+            f_complete(state.day)
+        state.seen := stamp
+    true
+
+if chartOK
+    if timeframe.in_seconds() == 60
+        if barstate.isconfirmed
+            f_minute(time, time_close, high, low, volume)
+    else
+        [ts, ends, hs, ls, vs] = request.security_lower_tf(syminfo.tickerid, "1", [time, time_close, high, low, volume])
+        if barstate.isconfirmed and array.size(ts) > 0
+            for n = 0 to array.size(ts) - 1
+                f_minute(array.get(ts, n), array.get(ends, n), array.get(hs, n), array.get(ls, n), array.get(vs, n))
+
+f_level(float price, string caption, int left, int right, color ink, int width) =>
+    array.push(lines, line.new(left, price, right, price, xloc = xloc.bar_time, color = ink, width = width))
+    if iLabels
+        array.push(labels, label.new(right, price, caption + (iPrices ? " " + str.tostring(price, format.mintick) : ""), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(ink, 100), textcolor = ink, size = f_size(), text_font_family = font.family_monospace))
+    true
+
+var table panel = table.new(position.top_right, 1, 3)
+if barstate.islast
+    for b in boxes
+        box.delete(b)
+    array.clear(boxes)
+    for l in lines
+        line.delete(l)
+    array.clear(lines)
+    for tag in labels
+        label.delete(tag)
+    array.clear(labels)
+    int visibleHistograms = 0
+    for p in profiles
+        bool histEnabled = p.family == "PD" ? iDH : p.family == "PW" ? iWH : p.family == "M" ? iMH : p.family == "5D" ? i5H : iLH
+        int histEnd = p.first + int((p.finish - p.first) * iWidth / 100)
+        if histEnabled and histEnd >= chart.left_visible_bar_time and p.first <= chart.right_visible_bar_time
+            visibleHistograms += 1
+    int rowBudget = int(440 / math.max(1, visibleHistograms))
+    for p in profiles
+        bool day = p.family == "PD"
+        bool week = p.family == "PW"
+        bool mon = p.family == "M"
+        bool five = p.family == "5D"
+        color ink = day ? iDC : week ? iWC : mon ? iMC : five ? i5C : iLC
+        bool hist = day ? iDH : week ? iWH : mon ? iMH : five ? i5H : iLH
+        bool levels = day ? iDL : week ? iWL : mon ? iML : five ? i5L : iLL
+        bool nodes = day ? iDN : week ? iWN : mon ? iMN : five ? i5N : iLN
+        bool latest = true
+        for other in profiles
+            if other.family == p.family and other.finish > p.finish
+                latest := false
+        int right = latest or iExtendHistory ? time + iAhead * chartMs : p.finish
+        int width = int((p.finish - p.first) * iWidth / 100)
+        int calcRows = array.size(p.rows)
+        int renderRows = math.min(calcRows, rowBudget)
+        bool histVisible = p.first + width >= chart.left_visible_bar_time and p.first <= chart.right_visible_bar_time
+        if hist and histVisible
+            array<float> drawVol = array.new<float>(renderRows, 0)
+            for n = 0 to calcRows - 1
+                int row = math.min(renderRows - 1, int(n * renderRows / calcRows))
+                array.set(drawVol, row, array.get(drawVol, row) + array.get(p.rows, n))
+            float biggest = array.max(drawVol)
+            for row = 0 to renderRows - 1
+                float lower = p.bottom + row * p.step * calcRows / renderRows
+                float upper = p.bottom + (row + 1) * p.step * calcRows / renderRows
+                bool value = (lower + upper) / 2 >= p.bottom + p.val * p.step and (lower + upper) / 2 <= p.bottom + (p.vah + 1) * p.step
+                int endTime = p.first + int(width * array.get(drawVol, row) / biggest)
+                array.push(boxes, box.new(p.first, upper - (upper - lower) * iRowGap / 200, endTime, lower + (upper - lower) * iRowGap / 200, xloc = xloc.bar_time, border_color = na, bgcolor = color.new(ink, value ? iFill : math.min(95, iFill + 30))))
+        if levels
+            f_level(p.bottom + (p.poc + 0.5) * p.step, p.family + " POC", p.first, right, ink, 2)
+            f_level(p.bottom + p.val * p.step, p.family + " VAL", p.first, right, ink, 1)
+            f_level(p.bottom + (p.vah + 1) * p.step, p.family + " VAH", p.first, right, ink, 1)
+        if nodes and array.size(p.nodeLo) > 0
+            for n = 0 to array.size(p.nodeLo) - 1
+                float mid = (array.get(p.nodeLo, n) + array.get(p.nodeHi, n)) / 2
+                float half = (array.get(p.nodeHi, n) - array.get(p.nodeLo, n)) * 0.5 * iNodeSize
+                if iNodeShape == "Zone"
+                    array.push(boxes, box.new(p.first, mid + half, right, mid - half, xloc = xloc.bar_time, border_color = na, bgcolor = color.new(ink, iZone)))
+                else
+                    array.push(lines, line.new(p.first, mid, right, mid, xloc = xloc.bar_time, color = color.new(ink, 35)))
+                if iLabels
+                    array.push(labels, label.new(right, mid, (day ? "D" : week ? "W" : p.family) + " HVN", xloc = xloc.bar_time, style = label.style_label_right, color = color.new(ink, 100), textcolor = color.new(ink, 20), size = f_size(), text_font_family = font.family_monospace))
+    if iPanel
+        table.cell(panel, 0, 0, chartOK ? "COMPLETED PROFILES ONLY" : "use 1m or higher intraday", text_size = size.tiny, text_color = color.gray)
+        table.cell(panel, 0, 1, "Stored sessions: " + str.tostring(array.size(sessions)) + " · draw rows: " + str.tostring(math.min(iRows, rowBudget)), text_size = size.tiny, text_color = color.gray)
+        table.cell(panel, 0, 2, "free · @arleaynt", text_size = size.tiny, text_color = color.gray)
+    else
+        table.clear(panel, 0, 0, 0, 2)

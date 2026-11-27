@@ -1,0 +1,408 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("TZoneIN+", shorttitle = "TZN+ | @arleay", overlay = true, max_boxes_count = 500, max_labels_count = 200, max_bars_back = 1000)
+
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+
+const string G_Z = "01. Zones"
+const string G_L = "02. Display"
+const string G_C = "03. Cleanup"
+const string G_F = "04. Frozen zones"
+const string G_H = "05. Held zones"
+const string G_I = "06. Instrument"
+const string G_S = "07. Style"
+const string G_P = "08. Panel"
+
+bool iPrim = input.bool(true, "Primary zones", group = G_Z, tooltip = "point of control and value area high / low")
+bool iSec = input.bool(true, "Secondary zones", group = G_Z, tooltip = "high and low volume nodes. turn off for fewer zones")
+bool iHideWeak = input.bool(false, "Hide light zones", group = G_Z, tooltip = "hides the lightest shade: secondary zones that are not strong, and with tap fade on, zones tapped 3 or more times")
+float iMult = input.float(1.0, "Zone width multiplier", minval = 0.25, maxval = 5.0, step = 0.25, group = G_Z, tooltip = "scales the height of every zone")
+
+int iPerSide = input.int(1, "Live zones per side (0 = all)", minval = 0, maxval = 10, group = G_L, tooltip = "draws only the nearest zones above price and the nearest below. 1 gives two live zones. frozen and held zones are not affected")
+bool iHideFar = input.bool(true, "Hide zones far from price", group = G_L)
+float iMaxDist = input.float(500, "Max distance (NQ points)", minval = 1, group = G_L, tooltip = "scaled to the market. zones further than this from the last price stay hidden until price gets closer")
+int iBack = input.int(10, "Zone length behind price (candles)", minval = 1, maxval = 200, group = G_L)
+int iFront = input.int(10, "Zone length in front of price (candles)", minval = 1, maxval = 200, group = G_L)
+
+int iBrkN = input.int(3, "Breaks before removal (normal)", minval = 1, maxval = 20, group = G_C, tooltip = "closes through the zone to the other side before it is removed")
+int iBrkS = input.int(5, "Breaks before removal (strong)", minval = 1, maxval = 20, group = G_C, tooltip = "same, for zones that formed on heavy volume")
+bool iRmBrk = input.bool(true, "Remove reacted zone when it breaks", group = G_C)
+bool iRmNext = input.bool(false, "Remove reacted zone at the next zone", group = G_C)
+bool iReplace = input.bool(false, "Replace overlapped zones", group = G_C, tooltip = "a new zone deletes older overlapping zones of the same timeframe")
+int iMaxTf = input.int(15, "Max zones kept per timeframe", minval = 1, maxval = 30, group = G_C, tooltip = "the oldest zone of that timeframe is dropped when a new one forms")
+bool iMerge = input.bool(true, "Merge overlapping zones (keep higher timeframe)", group = G_C, tooltip = "overlapping zones draw once. display only, every zone keeps being tracked")
+
+bool iFreeze = input.bool(true, "Freeze zones that price tops or bottoms", group = G_F, tooltip = "leaves a short copy where price turned inside a zone")
+float iBounce = input.float(40, "Min bounce to freeze (NQ points)", minval = 1, group = G_F, tooltip = "move away from the turn before the copy is left. also counts as a reaction for cleanup")
+int iMaxFrz = input.int(10, "Max frozen zones kept", minval = 0, maxval = 25, group = G_F)
+int iFrzW = input.int(10, "Frozen zone width (candles)", minval = 2, maxval = 100, group = G_F)
+
+bool iKeep = input.bool(false, "Keep zones that held", group = G_H, tooltip = "when price taps a zone and turns from inside it, the zone stays on the chart from the tap to the turn so you can see it work. replaces the frozen copy for that turn")
+int iMaxHeld = input.int(10, "Max held zones kept", minval = 1, maxval = 30, group = G_H, tooltip = "how many past zones that held stay visible. the oldest is dropped first")
+bool iHTags = input.bool(false, "Held zone tags", group = G_H, tooltip = "timeframe and tap number at the right end of each held zone")
+
+string iInst = input.string("Auto", "Instrument", options = ["Auto", "NQ", "ES", "GC", "CL", "SI"], group = G_I, tooltip = "converts the NQ point settings to this market. Auto reads the symbol, other markets scale by daily range")
+
+color iCol = input.color(#000000, "Zone color", group = G_S)
+color iFCol = input.color(#000000, "Frozen zone color", group = G_S)
+color iHCol = input.color(#000000, "Held zone color", group = G_S)
+int iOpac = input.int(14, "Layer opacity", minval = 2, maxval = 40, group = G_S, tooltip = "each zone stacks four layers, so the middle reads darkest")
+bool iTags = input.bool(false, "Zone tags", group = G_S, tooltip = "timeframe and tap count at the right end of each zone. hover for details")
+string iTagSz = input.string("Tiny", "Tag size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_S)
+
+bool iPanel = input.bool(true, "Show panel", group = G_P)
+string iCorner = input.string("Top right", "Corner", options = ["Top right", "Bottom right", "Bottom left", "Top left"], group = G_P)
+
+float iMergeGap = 0.5
+int iPLook = 300
+int iPRef = 10
+int iBins = 60
+int iVaPct = 70
+bool iPoc = true
+bool iVa = true
+bool iHvn = true
+bool iLvn = true
+float iHeight = 9
+float iVolK = 1.5
+bool iFade = false
+bool iPx = false
+bool iCompact = true
+
+f_size(string v) => v == "Huge" ? size.huge : v == "Large" ? size.large : v == "Normal" ? size.normal : v == "Small" ? size.small : size.tiny
+f_pos(string s) => s == "Bottom right" ? position.bottom_right : s == "Bottom left" ? position.bottom_left : s == "Top left" ? position.top_left : position.top_right
+fmt(float v) => str.tostring(v, format.mintick)
+tfTxt(int m) => m >= 240 ? "4H" : str.tostring(m) + "m"
+tfRank(int m) => m >= 240 ? 4 : m >= 30 ? 3 : m >= 15 ? 2 : m >= 5 ? 1 : 0
+
+type Zone
+    int tf
+    float c
+    float top
+    float bot
+    int t0
+    bool hi
+    int born
+    bool prim
+    bool strong
+    float vr
+    int side
+    int taps = 0
+    int breaks = 0
+    int reacts = 0
+    bool inZ = false
+    int cdir = 0
+    float ext = na
+    int extBar = na
+    bool clean = false
+    int waitDir = 0
+    int tapBar = na
+    string kind = ""
+
+type Frozen
+    int bar
+    float top
+    float bot
+    array<box> bx
+    label tag
+
+var array<Zone> zs = array.new<Zone>()
+var array<Frozen> frz = array.new<Frozen>()
+var array<Frozen> held = array.new<Frozen>()
+var array<box> liveB = array.new<box>()
+var array<label> liveL = array.new<label>()
+
+int chartMin = int(timeframe.in_seconds() / 60)
+
+string root = syminfo.root
+float rootK = root == "NQ" or root == "MNQ" ? 1.0 : root == "ES" or root == "MES" ? 0.25 : root == "GC" or root == "MGC" ? 0.2 : root == "CL" or root == "MCL" ? 0.005 : root == "SI" or root == "SIL" ? 0.004 : na
+float dAtr = request.security(syminfo.tickerid, "D", ta.atr(14)[1], lookahead = barmerge.lookahead_on)
+float autoK = not na(rootK) ? rootK : not na(dAtr) ? dAtr / 400.0 : close / 30000.0
+float k = iInst == "NQ" ? 1.0 : iInst == "ES" ? 0.25 : iInst == "GC" ? 0.2 : iInst == "CL" ? 0.005 : iInst == "SI" ? 0.004 : autoK
+string kTxt = iInst == "Auto" ? (not na(rootK) ? root : "daily range") : iInst
+
+f_grad(int x1, int x2, float c, float h, color col, int tr) =>
+    array<box> out = array.new<box>()
+    for f in array.from(1.0, 0.68, 0.4, 0.16)
+        out.push(box.new(x1, c + h * f, x2, c - h * f, border_color = color(na), border_width = 0, bgcolor = color.new(col, tr)))
+    out
+
+f_freeze(Zone z) =>
+    bool dup = false
+    for f in frz
+        if math.abs(f.bar - z.extBar) <= 1 and f.top >= z.bot and f.bot <= z.top
+            dup := true
+    if not dup and iMaxFrz > 0
+        int half = int(iFrzW / 2)
+        int x1 = z.extBar - half
+        int x2 = z.extBar + iFrzW - half
+        array<box> bx = f_grad(x1, x2, z.c, (z.top - z.bot) / 2, iFCol, 100 - iOpac)
+        string tip = tfTxt(z.tf) + " zone " + fmt(z.c) + " held · turn at " + fmt(z.ext) + "\n" + CR
+        label tg = iTags ? label.new(x2, z.c, tfTxt(z.tf) + " held" + (iPx ? " " + fmt(z.c) : ""), style = label.style_label_left, color = color(na), textcolor = iFCol, size = f_size(iTagSz), text_font_family = font.family_monospace, tooltip = tip) : na
+        frz.push(Frozen.new(z.extBar, z.top, z.bot, bx, tg))
+        if frz.size() > iMaxFrz
+            Frozen o = frz.shift()
+            for b in o.bx
+                b.delete()
+            if not na(o.tag)
+                o.tag.delete()
+    dup
+
+f_hold(Zone z) =>
+    int x1 = z.tapBar
+    int x2 = math.max(bar_index, x1 + 3)
+    array<box> bx = f_grad(x1, x2, z.c, (z.top - z.bot) / 2, iHCol, 100 - iOpac)
+    string tip = tfTxt(z.tf) + " zone " + fmt(z.c) + " held on tap " + str.tostring(z.taps) + " · turn at " + fmt(z.ext) + "\n" + CR
+    label tg = iHTags ? label.new(x2, z.c, tfTxt(z.tf) + " held ·" + str.tostring(z.taps), style = label.style_label_left, color = color(na), textcolor = iHCol, size = f_size(iTagSz), text_font_family = font.family_monospace, tooltip = tip) : na
+    held.push(Frozen.new(z.extBar, z.top, z.bot, bx, tg))
+    if held.size() > iMaxHeld
+        Frozen o = held.shift()
+        for b in o.bx
+            b.delete()
+        if not na(o.tag)
+            o.tag.delete()
+    x2
+
+f_update(Zone z, float bnc) =>
+    bool ov = high >= z.bot and low <= z.top
+    if ov and not z.inZ
+        z.taps := z.taps + 1
+        if z.cdir == 0
+            z.cdir := z.side == -1 ? -1 : 1
+            z.ext := z.cdir == -1 ? high : low
+            z.extBar := bar_index
+            z.tapBar := bar_index
+            z.clean := true
+    z.inZ := ov
+    bool reacted = false
+    if z.cdir == -1
+        if high > z.ext
+            z.ext := high
+            z.extBar := bar_index
+        if z.ext > z.top
+            z.clean := false
+        if z.ext - low >= bnc
+            reacted := true
+    else if z.cdir == 1
+        if low < z.ext
+            z.ext := low
+            z.extBar := bar_index
+        if z.ext < z.bot
+            z.clean := false
+        if high - z.ext >= bnc
+            reacted := true
+    if reacted
+        z.reacts := z.reacts + 1
+        if z.clean and iKeep
+            f_hold(z)
+        else if z.clean and iFreeze
+            f_freeze(z)
+        z.waitDir := z.cdir
+        z.cdir := 0
+    bool brk = false
+    if z.side == -1 and close > z.top
+        z.side := 1
+        brk := true
+    else if z.side == 1 and close < z.bot
+        z.side := -1
+        brk := true
+    bool rm = false
+    if brk
+        z.breaks := z.breaks + 1
+        z.cdir := 0
+        rm := z.breaks >= (z.strong ? iBrkS : iBrkN) or (iRmBrk and z.reacts > 0)
+    rm
+
+f_node(string kind, float px, bool prim, bool strong, float vr, float kk) =>
+    bool ok = (prim ? iPrim : iSec) and not na(px)
+    if ok
+        float h = iHeight * kk * iMult / 2
+        for z in zs
+            if z.kind == kind and math.abs(z.c - px) <= h
+                ok := false
+        if ok
+            int sd = close > px + h ? 1 : close < px - h ? -1 : close >= px ? 1 : -1
+            if iReplace and zs.size() > 0
+                for j = zs.size() - 1 to 0
+                    Zone o = zs.get(j)
+                    if o.tf == chartMin and o.top >= px - h and o.bot <= px + h
+                        zs.remove(j)
+            Zone nd = Zone.new(chartMin, px, px + h, px - h, time, px > close, bar_index, prim, strong, vr, sd)
+            nd.kind := kind
+            zs.push(nd)
+            int cnt = 0
+            int oi = -1
+            for [j, o] in zs
+                if o.tf == chartMin
+                    cnt := cnt + 1
+                    if oi == -1
+                        oi := j
+            if cnt > iMaxTf and oi >= 0
+                zs.remove(oi)
+    ok
+
+f_profile(float kk) =>
+    int L = math.min(iPLook, bar_index)
+    if L >= 30
+        float hiP = high
+        float loP = low
+        for i = 0 to L - 1
+            hiP := math.max(hiP, high[i])
+            loP := math.min(loP, low[i])
+        float step = (hiP - loP) / iBins
+        if step > 0
+            array<float> v = array.new<float>(iBins, 0.0)
+            for i = 0 to L - 1
+                int b0 = math.max(0, math.min(iBins - 1, int((low[i] - loP) / step)))
+                int b1 = math.max(0, math.min(iBins - 1, int((high[i] - loP) / step)))
+                float part = nz(volume[i]) / (b1 - b0 + 1)
+                for b = b0 to b1
+                    v.set(b, v.get(b) + part)
+            array<float> sm = array.new<float>(iBins, 0.0)
+            for b = 0 to iBins - 1
+                float a = v.get(math.max(0, b - 1))
+                float c = v.get(math.min(iBins - 1, b + 1))
+                sm.set(b, (a + 2 * v.get(b) + c) / 4)
+            float tot = v.sum()
+            float mean = tot / iBins
+            if mean > 0
+                int poc = sm.indexof(sm.max())
+                if iPoc
+                    f_node("POC", loP + (poc + 0.5) * step, true, true, sm.get(poc) / mean, kk)
+                if iVa
+                    int lo = poc
+                    int hi = poc
+                    float acc = v.get(poc)
+                    while acc < tot * iVaPct / 100 and (lo > 0 or hi < iBins - 1)
+                        float up = hi < iBins - 1 ? v.get(hi + 1) : -1.0
+                        float dn = lo > 0 ? v.get(lo - 1) : -1.0
+                        if up >= dn
+                            hi := hi + 1
+                            acc := acc + up
+                        else
+                            lo := lo - 1
+                            acc := acc + dn
+                    f_node("VAH", loP + (hi + 1) * step, true, false, na, kk)
+                    f_node("VAL", loP + lo * step, true, false, na, kk)
+                int w = math.max(2, int(iBins / 20))
+                if iHvn or iLvn
+                    for b = w to iBins - 1 - w
+                        float x = sm.get(b)
+                        float mx = x
+                        float mn = x
+                        for j = b - w to b + w
+                            mx := math.max(mx, sm.get(j))
+                            mn := math.min(mn, sm.get(j))
+                        if iHvn and x == mx and b != poc and x >= 1.25 * mean
+                            f_node("HVN", loP + (b + 0.5) * step, false, x >= iVolK * mean * 1.5, x / mean, kk)
+                        if iLvn and x == mn and x <= 0.5 * mean
+                            f_node("LVN", loP + (b + 0.5) * step, false, x <= 0.25 * mean, x / mean, kk)
+    L
+
+f_tag(Zone z) => tfTxt(z.tf) + (z.kind != "" ? " " + z.kind : (z.prim ? "" : " s")) + (z.strong ? " +" : "") + " ·" + str.tostring(z.taps) + (iPx ? " " + fmt(z.c) : "")
+
+f_tip(Zone z) => (z.prim ? "primary" : "secondary") + (z.strong ? " strong" : "") + " " + tfTxt(z.tf) + (z.kind != "" ? " " + z.kind + " " : " swing " + (z.hi ? "high" : "low") + " ") + fmt(z.c) + "\nzone " + fmt(z.bot) + " - " + fmt(z.top) + "\ntaps " + str.tostring(z.taps) + " · reactions " + str.tostring(z.reacts) + " · breaks " + str.tostring(z.breaks) + "/" + str.tostring(z.strong ? iBrkS : iBrkN) + "\n" + CR
+
+float bnc = iBounce * k
+
+if barstate.isconfirmed
+    if zs.size() > 0
+        for j = zs.size() - 1 to 0
+            if f_update(zs.get(j), bnc)
+                zs.remove(j)
+    if iRmNext and zs.size() > 1
+        for j = zs.size() - 1 to 0
+            Zone z = zs.get(j)
+            if z.waitDir != 0
+                bool hit = false
+                for [m, o] in zs
+                    if m != j
+                        bool beyond = z.waitDir == -1 ? o.top < z.bot : o.bot > z.top
+                        if beyond and high >= o.bot and low <= o.top
+                            hit := true
+                if hit
+                    zs.remove(j)
+    if bar_index % iPRef == 0
+        f_profile(k)
+
+var table tbl = iPanel ? table.new(f_pos(iCorner), 2, 7, border_width = 0, frame_width = 0) : na
+
+if barstate.islast
+    for b in liveB
+        b.delete()
+    liveB.clear()
+    for l in liveL
+        l.delete()
+    liveL.clear()
+    float far = iMaxDist * k
+    array<float> keys = array.new<float>()
+    array<int> idx = array.new<int>()
+    for [j, z] in zs
+        if (not iHideFar or math.abs(z.c - close) <= far) and not (iHideWeak and ((not z.prim and not z.strong) or (iFade and z.taps >= 3)))
+            keys.push(iPerSide > 0 ? -math.abs(z.c - close) : tfRank(z.tf) * 1e8 + (z.strong ? 1e7 : 0) + (z.prim ? 1e6 : 0) + math.min(bar_index - z.born, 999999))
+            idx.push(j)
+    array<float> accT = array.new<float>()
+    array<float> accB = array.new<float>()
+    int budget = int((480 - (frz.size() + held.size()) * 4) / 4)
+    int shown = 0
+    int upN = 0
+    int dnN = 0
+    float upD = na
+    string upTxt = "none"
+    float dnD = na
+    string dnTxt = "none"
+    if keys.size() > 0
+        array<int> ord = keys.sort_indices(order.descending)
+        for o in ord
+            Zone z = zs.get(idx.get(o))
+            bool clash = false
+            if iMerge and accT.size() > 0
+                float gp = iMergeGap * (z.top - z.bot)
+                for [m, t] in accT
+                    if z.bot <= t + gp and z.top >= accB.get(m) - gp
+                        clash := true
+            bool full = iPerSide > 0 and (z.c > close ? upN >= iPerSide : dnN >= iPerSide)
+            if not clash and not full and shown < budget
+                if z.c > close
+                    upN := upN + 1
+                else
+                    dnN := dnN + 1
+                accT.push(z.top)
+                accB.push(z.bot)
+                shown := shown + 1
+                int tr = math.max(0, math.min(98, 100 - iOpac + (z.strong ? -4 : 0) + (z.prim ? 0 : 4) + (iFade ? math.min(z.taps, 4) * 2 : 0)))
+                for b in f_grad(bar_index - iBack, bar_index + iFront, z.c, (z.top - z.bot) / 2, iCol, tr)
+                    liveB.push(b)
+                if iTags
+                    liveL.push(label.new(bar_index + iFront, z.c, f_tag(z), style = label.style_label_left, color = color(na), textcolor = color.new(iCol, 20), size = f_size(iTagSz), text_font_family = font.family_monospace, tooltip = f_tip(z)))
+                string rowTxt = tfTxt(z.tf) + " " + fmt(z.c) + " · " + str.tostring(z.taps) + (z.taps == 1 ? " tap" : " taps")
+                float d = z.c - close
+                if d > 0 and (na(upD) or d < upD)
+                    upD := d
+                    upTxt := rowTxt
+                if d <= 0 and (na(dnD) or -d < dnD)
+                    dnD := -d
+                    dnTxt := rowTxt
+    if iPanel
+        color cL = color.new(chart.fg_color, 45)
+        color cV = chart.fg_color
+        color bgV = color.new(#787B86, 90)
+        table.cell(tbl, 0, 0, "TZN+" + MARK, text_color = cV, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tbl, 1, 0, "Profile", text_color = cV, bgcolor = bgV, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tbl, 0, 1, "Zones", text_color = cL, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tbl, 1, 1, str.tostring(shown) + " shown · " + str.tostring(zs.size()) + " tracked", text_color = cV, bgcolor = bgV, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tbl, 0, 2, "Above", text_color = cL, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tbl, 1, 2, upTxt, text_color = cV, bgcolor = bgV, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tbl, 0, 3, "Below", text_color = cL, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        table.cell(tbl, 1, 3, dnTxt, text_color = cV, bgcolor = bgV, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+        int r = 4
+        if not iCompact
+            table.cell(tbl, 0, 4, "Frozen", text_color = cL, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+            table.cell(tbl, 1, 4, str.tostring(frz.size()) + " frozen · " + str.tostring(held.size()) + " held", text_color = cV, bgcolor = bgV, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+            table.cell(tbl, 0, 5, "Scale", text_color = cL, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+            table.cell(tbl, 1, 5, kTxt + " ×" + str.tostring(k, "#.#####"), text_color = cV, bgcolor = bgV, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace)
+            r := 6
+        table.cell(tbl, 0, r, "Credit", text_color = cL, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace, tooltip = CR)
+        table.cell(tbl, 1, r, "free · " + HANDLE + " on X", text_color = cL, text_size = size.tiny, text_halign = text.align_left, text_font_family = font.family_monospace, tooltip = CR)

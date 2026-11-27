@@ -1,0 +1,764 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+indicator("PJT+", "PJT+", overlay = true, max_lines_count = 300, max_labels_count = 300, max_boxes_count = 120, max_bars_back = 1500)
+
+const string NY = "America/New_York"
+const int HOUR = 3600000
+
+mode = input.string("Internal to external", "Version", options = ["Internal to external", "Breakout continuation", "Both"], group = "Setup", tooltip = "internal to external: a 15m gap after the move, entered once a lower-timeframe gap flips. breakout continuation: a 3m gap after a break of the range, tagged at its midpoint. both runs the two side by side, each with its own gaps and trades")
+preset = input.string("Core", "Rules", options = ["Core", "Filtered"], group = "Setup", tooltip = "core is the plain sequence. filtered adds higher-timeframe agreement, the midpoint tap, the range break and the gap inversion check")
+dirMode = input.string("Both", "Direction", options = ["Both", "Long", "Short"], group = "Setup")
+biasMode = input.string("Auto", "Bias", options = ["Auto", "Long", "Short"], group = "Setup", tooltip = "auto reads 15m swing structure. filtered also needs the 1h and 4h to agree")
+gapTfIn = input.string("Auto", "Gap timeframe", options = ["Auto", "3", "5", "15"], group = "Setup", tooltip = "auto is 15m for internal to external and 3m for breakout continuation. applies when one version is selected. the chart must be below it")
+smtMode = input.string("Off", "SMT", options = ["Off", "Prefer", "Require"], group = "Setup", tooltip = "compares the last two 15m swings with a correlated index. prefer shows it in the table. require only allows trades on the weaker side")
+smtSym = input.string("Auto", "SMT symbol", group = "Setup", tooltip = "auto pairs NQ with ES, ES with NQ, MNQ with MES, MES with MNQ, YM with ES. or type a symbol")
+zoneHours = input.float(8, "Gap expires (hours)", minval = 1, step = 1, group = "Setup", tooltip = "a gap that has not been used by then is dropped")
+
+entryMode = input.string("Inversion close", "Entry", options = ["Inversion close", "Gap retest"], group = "Entry and exit", tooltip = "inversion close enters on the close that flips the lower-timeframe gap. gap retest places a limit at the flipped gap's midpoint")
+bufTicks = input.int(2, "Stop buffer (ticks)", minval = 0, maxval = 50, group = "Entry and exit", tooltip = "added beyond the high or low of the pullback")
+minR = input.float(1.5, "Min target (R)", minval = 0.5, step = 0.5, group = "Entry and exit", tooltip = "nearest liquidity at least this far away")
+fallR = input.float(2.5, "Fallback target (R)", minval = 1, step = 0.5, group = "Entry and exit", tooltip = "used when no liquidity qualifies")
+useBE = input.bool(true, "Stop to entry", group = "Entry and exit", inline = "be")
+beAtR = input.float(0.7, "at (R)", minval = 0.1, step = 0.1, group = "Entry and exit", inline = "be")
+reEntry = input.bool(true, "Re-enter after a stop", group = "Entry and exit", tooltip = "the same gap can be used again after a stop, once a new lower-timeframe gap flips")
+maxEntries = input.int(2, "Entries per gap", minval = 1, maxval = 4, group = "Entry and exit")
+eodExit = input.bool(true, "Exit at 16:00", group = "Entry and exit")
+pendMin = input.int(60, "Limit expires (minutes)", minval = 5, maxval = 240, group = "Entry and exit")
+riskPerTrade = input.float(300, "Risk per trade $", minval = 1, group = "Entry and exit")
+showSizing = input.bool(false, "Sizing on entry label", group = "Entry and exit")
+
+liqTfIn = input.string("60", "Liquidity timeframe", options = ["15", "60", "240"], group = "Liquidity", tooltip = "swing highs and lows and gaps used as targets")
+useDay = input.bool(true, "Prior day high and low", group = "Liquidity")
+useSess = input.bool(true, "Asia, London and NY AM", group = "Liquidity")
+asiaSess = input.session("2000-0000", "Asia", group = "Liquidity")
+ldnSess = input.session("0200-0500", "London", group = "Liquidity")
+amSess = input.session("0930-1100", "NY AM", group = "Liquidity")
+
+viewMode = input.string("Minimal", "View", options = ["Minimal", "Full"], group = "Display", tooltip = "minimal: the active gap, the lower-timeframe gap and the plan. full: adds other live gaps and liquidity")
+showPending = input.bool(false, "Pending preview", group = "Display", tooltip = "faint stop and limit preview before a trade exists. no alerts")
+showPrices = input.bool(true, "Prices", group = "Display")
+showLabels = input.bool(true, "Labels", group = "Display", tooltip = "off hides all chart text and keeps lines and boxes")
+shortTag = input.bool(true, "Short gap tag", group = "Display", tooltip = "the gap box shows only its size and type, like 15m SSIB. off adds the setup status")
+ifvgText = input.bool(false, "Text on the IFVG box", group = "Display", tooltip = "labels the flipped lower-timeframe gap box next to each entry")
+pastSetups = input.int(3, "Past setups shown", minval = 0, maxval = 20, group = "Display", tooltip = "finished setups kept on the chart with their gap, newest first. open setups are always shown")
+delStopped = input.bool(true, "Delete stopped setups", group = "Display", tooltip = "a setup that hits its stop is removed from the chart with its drawings. the table still lists it as the last trade")
+textSize = input.string("Small", "Text", options = ["Tiny", "Small", "Normal", "Large"], group = "Display")
+showTable = input.bool(false, "Table", group = "Display", inline = "t")
+tableSpot = input.string("Top Right", "", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = "Display", inline = "t")
+
+longCol = input.color(#2962FF, "Long", group = "Style", inline = "c")
+shortCol = input.color(#F23645, "Short", group = "Style", inline = "c")
+beCol = input.color(#FF9800, "BE", group = "Style", inline = "c")
+zoneFill = input.color(color.new(#787B86, 86), "Gap", group = "Style", inline = "z")
+zoneText = input.color(#787B86, "text", group = "Style", inline = "z")
+
+ink = #000000
+grey = #787B86
+noFill = color.new(color.black, 100)
+txt = textSize == "Tiny" ? size.tiny : textSize == "Small" ? size.small : textSize == "Normal" ? size.normal : size.large
+
+bool runA = mode != "Breakout continuation"
+bool runB = mode != "Internal to external"
+bool both = runA and runB
+bool filtered = preset == "Filtered"
+string tfA = mode == "Internal to external" and gapTfIn != "Auto" ? gapTfIn : "15"
+string tfB = mode == "Breakout continuation" and gapTfIn != "Auto" ? gapTfIn : "3"
+int chartSec = timeframe.in_seconds()
+int gapMsA = timeframe.in_seconds(tfA) * 1000
+int gapMsB = timeframe.in_seconds(tfB) * 1000
+bool chartOkA = runA and chartSec < timeframe.in_seconds(tfA) and chartSec <= 300
+bool chartOkB = runB and chartSec < timeframe.in_seconds(tfB) and chartSec <= 300
+bool chartOk = chartOkA or chartOkB
+int zoneMs = int(zoneHours * HOUR)
+float tick = syminfo.mintick
+barMs = chartSec * 1000
+
+string liqName = liqTfIn == "60" ? "1H" : liqTfIn == "240" ? "4H" : "15m"
+string cmpRoot = syminfo.root == "NQ" ? "ES" : syminfo.root == "ES" ? "NQ" : syminfo.root == "MNQ" ? "MES" : syminfo.root == "MES" ? "MNQ" : syminfo.root == "YM" ? "ES" : syminfo.root == "MYM" ? "MES" : ""
+string cmpTicker = smtSym != "Auto" ? smtSym : cmpRoot == "" ? syminfo.tickerid : syminfo.prefix + ":" + cmpRoot + "1!"
+
+price(float p) => str.tostring(p, format.mintick)
+clock(int t) => str.format_time(t, "HH:mm", NY)
+pr(float p) => showPrices ? " " + price(p) : ""
+tagText(string s) => showLabels ? s : ""
+word(int d) => d == 1 ? "bullish" : d == -1 ? "bearish" : "none"
+sideTag(int d) => d == 1 ? "PJ+" : "PJ-"
+gapMsOf(int v) => v == 0 ? gapMsA : gapMsB
+gapNameOf(int v) => (v == 0 ? tfA : tfB) + "m"
+needCEOf(int v) => v == 1 or filtered
+needBreakOf(int v) => v == 1 or filtered
+needInvOf(int v) => v == 0 and filtered
+
+type Bag
+    array<line> lines
+    array<label> labels
+    array<box> boxes
+
+method clean(Bag b) =>
+    for l in b.lines
+        line.delete(l)
+    for l in b.labels
+        label.delete(l)
+    for x in b.boxes
+        box.delete(x)
+    b.lines.clear()
+    b.labels.clear()
+    b.boxes.clear()
+    true
+
+newBag() => Bag.new(array.new<line>(), array.new<label>(), array.new<box>())
+
+type Zn
+    int ver
+    int dir
+    float top
+    float bot
+    float mid
+    int t
+    int armT
+    bool brk
+    bool afterInv
+    bool dead = false
+    bool used = false
+
+type Ltf
+    float top
+    float bot
+    float mid
+    int t
+    bool done = false
+
+type Pool
+    string name
+    float p
+    int side
+    int t
+    bool swept = false
+
+type Dg
+    int dir
+    float top
+    float bot
+    bool dead = false
+
+type Sess
+    string name
+    bool on = false
+    float hi
+    float lo
+    int born
+
+type Stp
+    int ver
+    int dir
+    Zn zone
+    int stage = 0
+    float ext
+    float legP
+    int legT
+    int tapT
+    bool rej = false
+    int entries = 0
+    int stopT
+    array<Ltf> gaps
+    string note = "-"
+
+type Trade
+    int dir
+    int state = 2
+    float entry
+    float stop
+    float stop0
+    float tp
+    string tpName
+    bool beDone = false
+    int t0
+    int t1
+    int endT
+    int eodAt
+    int qty
+    float riskUsd
+    string result = ""
+    string note
+    Stp setup
+    Zn zone
+    Ltf gap
+    bool hidden = false
+    Bag bag
+    line entryLn
+    label entryTag
+    label slTag
+    label tpTag
+
+type Zs
+    int lastHT
+    int invBull
+    int invBear
+
+type Board
+    string blocked = "-"
+    Trade last
+    int replaced = 0
+    bool lf = false
+    bool sf = false
+    string msg = ""
+
+var array<Zn> zones = array.new<Zn>()
+var array<Pool> pools = array.new<Pool>()
+var array<Dg> dgaps = array.new<Dg>()
+var array<Trade> trades = array.new<Trade>()
+var array<Sess> sessions = array.new<Sess>()
+var Stp stpAS = Stp.new()
+var Stp stpAL = Stp.new()
+var Stp stpBS = Stp.new()
+var Stp stpBL = Stp.new()
+var array<Stp> allS = array.new<Stp>()
+var Zs zsA = Zs.new()
+var Zs zsB = Zs.new()
+var Board st = Board.new()
+var Bag ctxBag = newBag()
+var int lastDT = na
+var int lastPvT = na
+var int lastDay = na
+
+if barstate.isfirst
+    stpAS.ver := 0
+    stpAS.dir := -1
+    stpAL.ver := 0
+    stpAL.dir := 1
+    stpBS.ver := 1
+    stpBS.dir := -1
+    stpBL.ver := 1
+    stpBL.dir := 1
+    allS.push(stpAS)
+    allS.push(stpAL)
+    allS.push(stpBS)
+    allS.push(stpBL)
+    for q in allS
+        q.gaps := array.new<Ltf>()
+    sessions.push(Sess.new("ASIA"))
+    sessions.push(Sess.new("LDN"))
+    sessions.push(Sess.new("NY AM"))
+
+gapFeed(int n) =>
+    float lo = ta.lowest(low, n)
+    float hi = ta.highest(high, n)
+    [low[1] > high[3], low[1], high[3], high[1] < low[3], low[3], high[1], high[2] > hi[3], low[2] < lo[3], close[1], time[2], time[1]]
+
+pivFeed() =>
+    float ph = ta.pivothigh(high, 1, 1)
+    float pl = ta.pivotlow(low, 1, 1)
+    [ph[1], pl[1], time[2]]
+
+structFeed() =>
+    float ph = ta.pivothigh(high, 1, 1)
+    float pl = ta.pivotlow(low, 1, 1)
+    var float hA = na
+    var float hB = na
+    var float lA = na
+    var float lB = na
+    if not na(ph)
+        hB := hA
+        hA := ph
+    if not na(pl)
+        lB := lA
+        lA := pl
+    [hA[1], hB[1], lA[1], lB[1]]
+
+structRead(float h1, float h2, float l1, float l2) =>
+    na(h1) or na(h2) or na(l1) or na(l2) ? 0 : h1 < h2 and l1 < l2 ? -1 : h1 > h2 and l1 > l2 ? 1 : 0
+
+[bGapA, bTopA, bBotA, sGapA, sTopA, sBotA, bBrkA, sBrkA, hCA, hMidA, hTA] = request.security(syminfo.tickerid, tfA, gapFeed(10), lookahead = barmerge.lookahead_on)
+[bGapB, bTopB, bBotB, sGapB, sTopB, sBotB, bBrkB, sBrkB, hCB, hMidB, hTB] = request.security(syminfo.tickerid, tfB, gapFeed(10), lookahead = barmerge.lookahead_on)
+[dGapB, dTopB, dBotB, dGapS, dTopS, dBotS, dBrkB, dBrkS, dC, dMid, dT] = request.security(syminfo.tickerid, liqTfIn, gapFeed(10), lookahead = barmerge.lookahead_on)
+[pvH, pvL, pvT] = request.security(syminfo.tickerid, liqTfIn, pivFeed(), lookahead = barmerge.lookahead_on)
+[dayH, dayL, dayT] = request.security(syminfo.tickerid, "D", [high[1], low[1], time], lookahead = barmerge.lookahead_on)
+[h15a, h15b, l15a, l15b] = request.security(syminfo.tickerid, "15", structFeed(), lookahead = barmerge.lookahead_on)
+[h60a, h60b, l60a, l60b] = request.security(syminfo.tickerid, "60", structFeed(), lookahead = barmerge.lookahead_on)
+[h4a, h4b, l4a, l4b] = request.security(syminfo.tickerid, "240", structFeed(), lookahead = barmerge.lookahead_on)
+[ch15a, ch15b, cl15a, cl15b] = request.security(cmpTicker, "15", structFeed(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+
+int b15 = structRead(h15a, h15b, l15a, l15b)
+int b60 = structRead(h60a, h60b, l60a, l60b)
+int b240 = structRead(h4a, h4b, l4a, l4b)
+int autoBias = filtered ? (b15 == b60 and b60 == b240 ? b15 : 0) : b15
+int bias = biasMode == "Long" ? 1 : biasMode == "Short" ? -1 : autoBias
+int smtDir = na(ch15a) or na(ch15b) or na(cl15a) or na(cl15b) or na(h15a) or na(h15b) or na(l15a) or na(l15b) ? 0 : (ch15a > ch15b and h15a <= h15b) ? -1 : (cl15a < cl15b and l15a >= l15b) ? 1 : 0
+
+bool inAsia = not na(time(timeframe.period, asiaSess, NY))
+bool inLdn = not na(time(timeframe.period, ldnSess, NY))
+bool inAm = not na(time(timeframe.period, amSess, NY))
+
+bool longEntry = false
+bool shortEntry = false
+string fillMsg = ""
+
+dirAllowed(int d) =>
+    bool dm = dirMode == "Both" or (dirMode == "Long" and d == 1) or (dirMode == "Short" and d == -1)
+    bool bm = bias == d
+    bool sm = smtMode != "Require" or smtDir == d
+    dm and bm and sm
+
+eodTs(int at) =>
+    int ts = timestamp(NY, year(at, NY), month(at, NY), dayofmonth(at, NY), 16, 0)
+    ts <= at ? ts + 24 * HOUR : ts
+
+pickTarget(int d, float entry, float risk) =>
+    float best = na
+    string nm = "Fallback " + str.tostring(fallR, "#.#") + "R"
+    float bestDist = na
+    int i = pools.size() - 1
+    while i >= 0
+        Pool pl = pools.get(i)
+        i -= 1
+        if not pl.swept and pl.side == d and (pl.p - entry) * d > 0
+            float dist = (pl.p - entry) * d
+            if dist >= minR * risk and (na(bestDist) or dist < bestDist)
+                bestDist := dist
+                best := pl.p
+                nm := pl.name
+    int k = dgaps.size() - 1
+    while k >= 0
+        Dg g = dgaps.get(k)
+        k -= 1
+        if not g.dead and g.dir == -d
+            float gp = d == 1 ? g.bot : g.top
+            float dist2 = (gp - entry) * d
+            if dist2 >= minR * risk and (na(bestDist) or dist2 < bestDist)
+                bestDist := dist2
+                best := gp
+                nm := liqName + " FVG"
+    if na(best)
+        best := entry + d * fallR * risk
+    [best, nm]
+
+tagOf(Trade t) => sideTag(t.dir) + (both ? " " + gapNameOf(t.setup.ver) : "")
+
+mkZone(int v, int dir, float top, float bot, int t, bool brk, bool afterInv) =>
+    Zn z = Zn.new()
+    z.ver := v
+    z.dir := dir
+    z.top := top
+    z.bot := bot
+    z.mid := (top + bot) / 2
+    z.t := t
+    z.armT := time
+    z.brk := brk
+    z.afterInv := afterInv
+    z
+
+procGap(int v, Zs zs, bool bg, float bt, float bb, bool sg, float stt, float sbb, bool bbrk, bool sbrk, float hc, int tm, int ht) =>
+    if not na(ht) and (na(zs.lastHT) or ht != zs.lastHT)
+        zs.lastHT := ht
+        for z in zones
+            if z.ver == v and not z.dead
+                if z.dir == 1 ? hc < z.bot : hc > z.top
+                    z.dead := true
+                    if z.dir == 1
+                        zs.invBull := ht
+                    else
+                        zs.invBear := ht
+        if bg
+            zones.push(mkZone(v, 1, bt, bb, tm, bbrk, not na(zs.invBear) and ht - zs.invBear <= 3 * gapMsOf(v)))
+        if sg
+            zones.push(mkZone(v, -1, stt, sbb, tm, sbrk, not na(zs.invBull) and ht - zs.invBull <= 3 * gapMsOf(v)))
+        while zones.size() > 60
+            zones.shift()
+    true
+
+zoneActive(Zn z) =>
+    bool a = false
+    for q in allS
+        if q.stage >= 1 and q.zone.t == z.t and q.zone.dir == z.dir and q.zone.ver == z.ver
+            a := true
+    a
+
+tradeNote(Trade t) =>
+    float pts = math.abs(t.entry - t.stop0)
+    sideTag(t.dir) + " " + (t.setup.ver == 0 ? "internal to external" : "breakout continuation") + "\nBias " + word(bias) + "\nGap " + gapNameOf(t.setup.ver) + " " + price(t.setup.zone.bot) + " – " + price(t.setup.zone.top) + "\nEntry " + price(t.entry) + (t.state == 1 ? " (limit)" : "") + "\nSL " + price(t.stop0) + " · " + str.tostring(pts, "#.##") + " pts\nTP " + t.tpName + " " + price(t.tp) + "\n" + str.tostring(t.qty) + " contracts = $" + str.tostring(t.riskUsd, "#,##0")
+
+rightTag(int x, float y, string s, color c, string tip) =>
+    label.new(x, y, tagText(s), xloc = xloc.bar_time, style = label.style_label_left, color = noFill, textcolor = c, size = txt, text_font_family = font.family_monospace, tooltip = tip)
+
+drawTrade(Trade t) =>
+    color c = t.dir == 1 ? longCol : shortCol
+    bool pend = t.state == 1
+    color lc = pend ? color.new(c, 60) : c
+    color kc = pend ? color.new(ink, 60) : ink
+    int xe = t.t0 + 6 * barMs
+    int x2 = t.t0 + 12 * barMs
+    t.entryLn := line.new(t.t0, t.entry, xe, t.entry, xloc = xloc.bar_time, color = lc, style = pend ? line.style_dashed : line.style_solid, width = 2)
+    string tag = tagOf(t) + (showSizing ? " " + str.tostring(t.qty) + " contracts = $" + str.tostring(t.riskUsd, "#,##0") : "") + (pend ? " LIMIT" : "")
+    t.entryTag := rightTag(x2, t.entry, tag, lc, t.note)
+    t.bag.boxes.push(box.new(t.gap.t, t.gap.top, t.t0, t.gap.bot, xloc = xloc.bar_time, border_color = color(na), bgcolor = zoneFill, text = tagText(ifvgText ? timeframe.period + " IFVG" : ""), text_size = size.tiny, text_color = zoneText, text_halign = text.align_right, text_valign = text.align_center, text_font_family = font.family_monospace))
+    t.bag.lines.push(t.entryLn)
+    t.bag.labels.push(t.entryTag)
+    t.bag.lines.push(line.new(t.t0, t.stop0, x2, t.stop0, xloc = xloc.bar_time, color = kc, style = line.style_dotted, width = 1))
+    t.slTag := rightTag(x2, t.stop0, "SL" + pr(t.stop0), kc, "")
+    t.bag.labels.push(t.slTag)
+    t.bag.lines.push(line.new(t.t0, t.tp, x2, t.tp, xloc = xloc.bar_time, color = kc, style = line.style_dotted, width = 1))
+    t.tpTag := rightTag(x2, t.tp, "TP " + t.tpName + pr(t.tp), kc, "")
+    t.bag.labels.push(t.tpTag)
+    if useBE
+        t.bag.lines.push(line.new(xe, t.entry, x2, t.entry, xloc = xloc.bar_time, color = beCol, style = line.style_dotted, width = 2))
+    true
+
+prune() =>
+    int kept = 0
+    int i = trades.size() - 1
+    while i >= 0
+        Trade t = trades.get(i)
+        if t.state == 3
+            if t.hidden or t.result == "cancelled" or kept >= pastSetups
+                t.bag.clean()
+                trades.remove(i)
+            else
+                kept += 1
+        i -= 1
+    true
+
+finish(Trade t, string how, float exitPx) =>
+    bool dropIt = how == "SL" and delStopped
+    t.state := 3
+    t.endT := time_close
+    float pts = math.abs(t.entry - t.stop0)
+    float r = pts > 0 ? (exitPx - t.entry) * t.dir / pts : 0.0
+    t.result := how + " " + (r >= 0 ? "+" : "") + str.tostring(r, "#.##") + "R"
+    if dropIt
+        t.hidden := true
+        t.bag.clean()
+    else
+        label.set_tooltip(t.entryTag, t.note + "\nResult: " + t.result + " at " + clock(time_close))
+        if not na(t.slTag)
+            label.delete(t.slTag)
+        if not na(t.tpTag)
+            label.delete(t.tpTag)
+        if how == "SL"
+            line.set_color(t.entryLn, grey)
+            label.set_textcolor(t.entryTag, grey)
+    Stp s = t.setup
+    if how == "SL" and reEntry and s.entries < maxEntries and not s.zone.dead
+        s.stage := 2
+        s.stopT := time_close
+        s.ext := t.dir == -1 ? high : low
+        s.rej := true
+        s.gaps.clear()
+        s.note := "re-armed after a stop"
+    else
+        s.stage := 0
+        s.gaps.clear()
+        s.note := "-"
+    true
+
+openTrade(Stp s, Ltf g) =>
+    int d = s.dir
+    float entry = entryMode == "Inversion close" ? close : g.mid
+    float stopP = d == -1 ? s.ext + bufTicks * tick : s.ext - bufTicks * tick
+    float risk = math.abs(entry - stopP)
+    bool okSide = (stopP - entry) * d < 0
+    if risk <= 0 or not okSide
+        st.blocked := sideTag(d) + " flip, stop on the wrong side of entry"
+        g.done := true
+        false
+    else
+        [tp, tpName] = pickTarget(d, entry, risk)
+        Trade t = Trade.new()
+        t.dir := d
+        t.state := entryMode == "Inversion close" ? 2 : 1
+        t.entry := entry
+        t.stop := stopP
+        t.stop0 := stopP
+        t.tp := tp
+        t.tpName := tpName
+        t.t0 := time_close
+        t.t1 := time_close
+        t.eodAt := eodTs(time_close)
+        t.qty := int(math.floor(riskPerTrade / (risk * syminfo.pointvalue)))
+        t.riskUsd := t.qty * risk * syminfo.pointvalue
+        t.setup := s
+        t.zone := s.zone
+        t.gap := g
+        t.bag := newBag()
+        t.note := tradeNote(t)
+        drawTrade(t)
+        trades.push(t)
+        st.last := t
+        st.blocked := "-"
+        s.stage := 3
+        s.entries := s.entries + (t.state == 2 ? 1 : 0)
+        g.done := true
+        if t.state == 2
+            if d == 1
+                st.lf := true
+            else
+                st.sf := true
+            st.msg := "PJT+ " + (d == 1 ? "long " : "short ") + syminfo.ticker + " @ " + price(entry) + " SL " + price(stopP) + " TP " + price(tp)
+        prune()
+        true
+
+runSetup(Stp s) =>
+    int d = s.dir
+    if s.stage == 0 or s.stage == 1
+        int i = zones.size() - 1
+        bool found = false
+        while i >= 0 and not found
+            Zn z = zones.get(i)
+            i -= 1
+            if z.ver == s.ver and z.dir == d and not z.dead and not z.used and (s.stage == 0 or z.armT > s.zone.armT) and time - z.armT <= zoneMs and (not needBreakOf(s.ver) or z.brk) and (not needInvOf(s.ver) or z.afterInv) and dirAllowed(d)
+                if s.stage == 1
+                    st.replaced := st.replaced + 1
+                s.zone := z
+                z.used := true
+                s.stage := 1
+                s.legP := d == -1 ? low : high
+                s.legT := time
+                s.rej := false
+                s.entries := 0
+                s.stopT := na
+                s.gaps.clear()
+                s.note := "waiting for a tap"
+                found := true
+    if s.stage >= 1 and s.stage <= 2
+        Zn z2 = s.zone
+        if d == -1 ? low < s.legP : high > s.legP
+            s.legP := d == -1 ? low : high
+            s.legT := time
+        bool gone = (d == -1 ? close > z2.top : close < z2.bot) or time - z2.armT > zoneMs or not dirAllowed(d)
+        if gone
+            z2.dead := true
+            s.stage := 0
+            s.gaps.clear()
+            s.note := "-"
+        else if s.stage == 1
+            float tapLvl = needCEOf(s.ver) ? z2.mid : (d == -1 ? z2.bot : z2.top)
+            if d == -1 ? high >= tapLvl : low <= tapLvl
+                s.stage := 2
+                s.tapT := time
+                s.ext := d == -1 ? high : low
+                s.rej := not needCEOf(s.ver)
+                s.note := needCEOf(s.ver) ? "tapped the midpoint, waiting for a rejection" : "tapped the gap"
+        else
+            s.ext := d == -1 ? math.max(s.ext, high) : math.min(s.ext, low)
+            if not s.rej and (d == -1 ? close < z2.mid : close > z2.mid)
+                s.rej := true
+                s.note := "rejected, waiting for a gap to flip"
+            bool newGap = d == -1 ? low > high[2] : high < low[2]
+            if newGap and time[2] >= s.legT
+                Ltf g = Ltf.new()
+                g.top := d == -1 ? low : low[2]
+                g.bot := d == -1 ? high[2] : high
+                g.mid := (g.top + g.bot) / 2
+                g.t := time[2]
+                s.gaps.push(g)
+                while s.gaps.size() > 6
+                    s.gaps.shift()
+            if s.rej and s.stage == 2
+                int k = s.gaps.size() - 1
+                bool fired = false
+                while k >= 0 and not fired
+                    Ltf g2 = s.gaps.get(k)
+                    k -= 1
+                    if not g2.done and (d == -1 ? close < g2.bot : close > g2.top) and g2.t >= s.legT and g2.t >= (na(s.stopT) ? 0 : s.stopT)
+                        fired := openTrade(s, g2)
+    true
+
+manage(Trade t) =>
+    int d = t.dir
+    if t.state == 1
+        bool stopHit = d == -1 ? high >= t.stop : low <= t.stop
+        if (d == -1 ? high >= t.entry : low <= t.entry) and time >= t.t0
+            t.state := 2
+            t.t1 := time
+            t.setup.entries := t.setup.entries + 1
+            line.set_style(t.entryLn, line.style_solid)
+            label.set_text(t.entryTag, tagText(tagOf(t) + (showSizing ? " " + str.tostring(t.qty) + " contracts = $" + str.tostring(t.riskUsd, "#,##0") : "")))
+            line.set_color(t.entryLn, d == 1 ? longCol : shortCol)
+            label.set_textcolor(t.entryTag, d == 1 ? longCol : shortCol)
+            if d == 1
+                st.lf := true
+            else
+                st.sf := true
+            st.msg := "PJT+ " + (d == 1 ? "long " : "short ") + syminfo.ticker + " @ " + price(t.entry) + " SL " + price(t.stop0) + " TP " + price(t.tp)
+        else if stopHit or time_close - t.t0 >= pendMin * 60000
+            t.state := 3
+            t.result := "cancelled"
+            t.bag.clean()
+            t.setup.stage := 2
+            t.setup.gaps.clear()
+            t.setup.note := "limit cancelled"
+    else if t.state == 2 and time >= t.t1
+        bool slHit = d == -1 ? high >= t.stop : low <= t.stop
+        bool tpHit = d == -1 ? low <= t.tp : high >= t.tp
+        float risk = math.abs(t.entry - t.stop0)
+        if slHit
+            finish(t, t.beDone ? "BE" : "SL", t.stop)
+        else if tpHit
+            finish(t, "TP", t.tp)
+        else if eodExit and time_close >= t.eodAt
+            finish(t, "EOD", close)
+        else if useBE and not t.beDone and (d == -1 ? low <= t.entry - beAtR * risk : high >= t.entry + beAtR * risk)
+            t.beDone := true
+            t.stop := t.entry
+    true
+
+method ctxDraw(Bag bag, Stp s) =>
+    if s.stage >= 1
+        Zn z = s.zone
+        bag.boxes.push(box.new(z.t, z.top, time_close, z.bot, xloc = xloc.bar_time, border_color = color(na), bgcolor = zoneFill, text = tagText(gapNameOf(s.ver) + " " + (s.dir == -1 ? "SSIB" : "BSIB") + (shortTag ? "" : " · " + s.note)), text_size = txt, text_color = zoneText, text_halign = text.align_right, text_valign = text.align_center, text_font_family = font.family_monospace))
+        bag.lines.push(line.new(z.t, z.mid, time_close, z.mid, xloc = xloc.bar_time, color = zoneText, style = line.style_dotted, width = 1))
+        if s.stage == 2
+            for g in s.gaps
+                if not g.done
+                    bag.boxes.push(box.new(g.t, g.top, time_close, g.bot, xloc = xloc.bar_time, border_color = color(na), bgcolor = color.new(s.dir == -1 ? shortCol : longCol, 92), text = tagText(timeframe.period + " gap"), text_size = size.tiny, text_color = color.new(s.dir == -1 ? shortCol : longCol, 30), text_halign = text.align_right, text_valign = text.align_center, text_font_family = font.family_monospace))
+            if showPending and not na(s.ext)
+                color kc = color.new(ink, 60)
+                float sp = s.dir == -1 ? s.ext + bufTicks * tick : s.ext - bufTicks * tick
+                bag.lines.push(line.new(s.tapT, sp, time_close, sp, xloc = xloc.bar_time, color = kc, style = line.style_dotted, width = 1))
+                bag.labels.push(rightTag(time_close, sp, "SL?" + pr(sp), kc, "stop if a gap flips now"))
+    true
+
+if barstate.isconfirmed and chartOk
+    st.lf := false
+    st.sf := false
+    st.msg := ""
+    if chartOkA
+        procGap(0, zsA, bGapA, bTopA, bBotA, sGapA, sTopA, sBotA, bBrkA, sBrkA, hCA, hMidA, hTA)
+    if chartOkB
+        procGap(1, zsB, bGapB, bTopB, bBotB, sGapB, sTopB, sBotB, bBrkB, sBrkB, hCB, hMidB, hTB)
+
+    if not na(dT) and (na(lastDT) or dT != lastDT)
+        lastDT := dT
+        for g in dgaps
+            if not g.dead
+                if g.dir == 1 ? dC < g.bot : dC > g.top
+                    g.dead := true
+        if dGapB
+            Dg gb = Dg.new()
+            gb.dir := 1
+            gb.top := dTopB
+            gb.bot := dBotB
+            dgaps.push(gb)
+        if dGapS
+            Dg gs = Dg.new()
+            gs.dir := -1
+            gs.top := dTopS
+            gs.bot := dBotS
+            dgaps.push(gs)
+        while dgaps.size() > 30
+            dgaps.shift()
+
+    if not na(pvT) and (na(lastPvT) or pvT != lastPvT)
+        lastPvT := pvT
+        if not na(pvH)
+            pools.push(Pool.new(liqName + " H", pvH, 1, pvT))
+        if not na(pvL)
+            pools.push(Pool.new(liqName + " L", pvL, -1, pvT))
+
+    if useDay and not na(dayT) and (na(lastDay) or dayT != lastDay)
+        lastDay := dayT
+        for pl in pools
+            if pl.name == "PDH" or pl.name == "PDL"
+                pl.swept := true
+        pools.push(Pool.new("PDH", dayH, 1, dayT))
+        pools.push(Pool.new("PDL", dayL, -1, dayT))
+
+    for i = 0 to sessions.size() - 1
+        Sess s = sessions.get(i)
+        bool flag = i == 0 ? inAsia : i == 1 ? inLdn : inAm
+        if flag
+            if not s.on
+                s.on := true
+                s.hi := high
+                s.lo := low
+                s.born := time
+            else
+                s.hi := math.max(s.hi, high)
+                s.lo := math.min(s.lo, low)
+        else if s.on
+            s.on := false
+            if useSess
+                pools.push(Pool.new(s.name + " H", s.hi, 1, s.born))
+                pools.push(Pool.new(s.name + " L", s.lo, -1, s.born))
+    while pools.size() > 80
+        pools.remove(0)
+
+    for pl in pools
+        if not pl.swept and (pl.side == 1 ? high > pl.p : low < pl.p)
+            pl.swept := true
+
+    for t in trades
+        if t.state < 3
+            manage(t)
+    prune()
+
+    for q in allS
+        if q.ver == 0 ? chartOkA : chartOkB
+            runSetup(q)
+    longEntry := st.lf
+    shortEntry := st.sf
+    fillMsg := st.msg
+
+if barstate.islast and chartOk
+    ctxBag.clean()
+    for q in allS
+        ctxBag.ctxDraw(q)
+    array<int> pastDrawn = array.new<int>()
+    int ti = trades.size() - 1
+    while ti >= 0
+        Trade pt = trades.get(ti)
+        ti -= 1
+        if pt.state == 3 and not pt.hidden and not na(pt.zone) and not zoneActive(pt.zone) and not pastDrawn.includes(pt.zone.t)
+            pastDrawn.push(pt.zone.t)
+            Zn pz = pt.zone
+            ctxBag.boxes.push(box.new(pz.t, pz.top, pt.endT, pz.bot, xloc = xloc.bar_time, border_color = color(na), bgcolor = color.new(zoneFill, 90), text = tagText(gapNameOf(pz.ver) + " " + (pz.dir == -1 ? "SSIB" : "BSIB")), text_size = txt, text_color = color.new(zoneText, 30), text_halign = text.align_right, text_valign = text.align_center, text_font_family = font.family_monospace))
+            ctxBag.lines.push(line.new(pz.t, pz.mid, pt.endT, pz.mid, xloc = xloc.bar_time, color = color.new(zoneText, 40), style = line.style_dotted, width = 1))
+    if viewMode == "Full"
+        int shown = 0
+        int zi = zones.size() - 1
+        while zi >= 0 and shown < 4
+            Zn fz = zones.get(zi)
+            zi -= 1
+            bool active = zoneActive(fz)
+            if not fz.dead and not active
+                shown += 1
+                ctxBag.boxes.push(box.new(fz.t, fz.top, time_close, fz.bot, xloc = xloc.bar_time, border_color = color(na), bgcolor = color.new(zoneFill, 92), text = tagText(gapNameOf(fz.ver) + " gap"), text_size = size.tiny, text_color = color.new(zoneText, 30), text_halign = text.align_right, text_valign = text.align_center, text_font_family = font.family_monospace))
+
+alertcondition(longEntry, "PJT+ — Long", "PJT+ — Long {{ticker}} @ {{close}}")
+alertcondition(shortEntry, "PJT+ — Short", "PJT+ — Short {{ticker}} @ {{close}}")
+if fillMsg != ""
+    alert(fillMsg, alert.freq_once_per_bar_close)
+
+var table board = table.new(tableSpot == "Top Right" ? position.top_right : tableSpot == "Bottom Right" ? position.bottom_right : tableSpot == "Top Left" ? position.top_left : position.bottom_left, 2, 6, border_width = 0)
+
+row(int r, string k, string v, string tip) =>
+    table.cell(board, 0, r, k, text_color = color.new(chart.fg_color, 50), text_size = txt, text_font_family = font.family_monospace, text_halign = text.align_left)
+    table.cell(board, 1, r, v, text_color = chart.fg_color, bgcolor = color.new(grey, 90), text_size = txt, text_font_family = font.family_monospace, text_halign = text.align_left, tooltip = tip)
+    true
+
+if barstate.islast and showTable
+    table.clear(board, 0, 0, 1, 5)
+    table.cell(board, 0, 0, "PJTrades Continuation Model+", text_color = chart.fg_color, text_size = txt, text_font_family = font.family_monospace, text_halign = text.align_left)
+    string biasText = chartOk ? word(bias) + (filtered ? " · 15m " + word(b15) + " 1h " + word(b60) + " 4h " + word(b240) : " · 15m") : "chart must be 5m or lower and below " + gapNameOf(runA ? 0 : 1)
+    string smtText = smtMode == "Off" ? "off" : smtDir == 0 ? "none" : word(smtDir) + " SMT"
+    string setupText = both ? "waiting for a 15m or 3m gap" : "waiting for a " + gapNameOf(runA ? 0 : 1) + " gap"
+    string setupTip = ""
+    string live = ""
+    for q in allS
+        if q.stage >= 1
+            live := live + (live == "" ? "" : " | ") + sideTag(q.dir) + (both ? " " + gapNameOf(q.ver) : "") + " " + q.note + " · " + str.tostring(q.entries) + "/" + str.tostring(maxEntries)
+    if live != ""
+        setupText := live
+    for t in trades
+        if t.state == 2
+            setupText := tagOf(t) + " in at " + price(t.entry) + " · SL " + price(t.stop) + " · TP " + price(t.tp)
+            setupTip := t.note
+    string lastText = "-"
+    string lastTip = ""
+    if not na(st.last)
+        lastText := sideTag(st.last.dir) + " " + (st.last.result != "" ? st.last.result : "open") + " · " + st.last.tpName
+        lastTip := st.last.note
+    row(1, "Bias", biasText, "15m swing structure. filtered also needs 1h and 4h")
+    row(2, "SMT", smtText + " · " + (both ? gapNameOf(0) + " and " + gapNameOf(1) : runA ? gapNameOf(0) : gapNameOf(1)), "last two 15m swings against " + cmpTicker)
+    row(3, "Setup", setupText, setupTip)
+    row(4, "Blocked", st.blocked + (st.replaced > 0 ? " · " + str.tostring(st.replaced) + " gaps replaced" : ""), "last flip that did not become a trade. a newer gap replaces one that is still waiting for a tap")
+    row(5, "Last", lastText, lastTip)

@@ -1,0 +1,1081 @@
+//@version=6
+indicator("NasdaqAle Model+", shorttitle = "CISDOT+", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 1000)
+
+const string NY = "America/New_York"
+const int DAY_MS = 86400000
+const int PIV_CAP = 40
+const int GAP_CAP = 60
+const int WK_CAP = 40
+const int SCAN_CAP = 900
+
+const string G_M = "Setup"
+const string G_R = "Range"
+const string G_G = "Gaps"
+const string G_W = "Wickless"
+const string G_T = "Targets"
+const string G_K = "Risk"
+const string G_D = "Chart"
+const string G_S = "Colors & sizes"
+const string G_P = "Panel"
+
+string iDir = input.string("Both", "Trade direction", options = ["Both", "Long only", "Short only"], group = G_M, tooltip = "both sides are tracked. setups only arm in the direction you pick.")
+string iRules = input.string("Core", "Rules", options = ["Core", "Filtered"], group = G_M, tooltip = "core is range, gap, CISD. filtered adds two extra checks: the trend agrees with the side, and the nearest draw is at least 1R away.")
+string iZone = input.string("Fib + Gap", "Setup zone", options = ["Fib + Gap", "Fib or Gap", "Gap only"], group = G_M, tooltip = "fib + gap needs both a retrace zone and a gap tap. fib or gap needs one. gap only needs no range.")
+string iEntry = input.string("On CISD close", "Entry", options = ["On CISD close", "Retrace to CISD"], group = G_M, tooltip = "on CISD close enters at the confirming candle close. retrace to CISD leaves a limit at the CISD level.")
+int iSw = input.int(2, "Swing size (bars)", minval = 1, maxval = 5, group = G_M, tooltip = "bars on each side of a chart swing. swings that get taken are the internal liquidity the sweep is read from.")
+int iLiqWin = input.int(120, "Internal liquidity window (min)", minval = 15, maxval = 720, group = G_M, tooltip = "only swings formed within this many minutes count as internal liquidity for a sweep.")
+int iSetWin = input.int(90, "Wait for CISD (min)", minval = 5, maxval = 720, group = G_M, tooltip = "how long to wait for the CISD after the sweep. a new sweep extreme restarts the clock.")
+int iPendMin = input.int(60, "Cancel limit after (min)", minval = 5, maxval = 720, group = G_M, tooltip = "only used by Retrace to CISD.")
+int iTradeH = input.int(4, "Close trade after (hours)", minval = 1, maxval = 48, group = G_M, tooltip = "a trade that has not hit its stop or target by then is closed as TIME.")
+int iMaxSetups = input.int(6, "Max setups at once", minval = 1, maxval = 20, group = G_M, tooltip = "armed, pending and open setups together. past this a new one is not created and the panel says SETUP CAP. a sweep on a side with an armed or pending setup extends it. chart limits never change this.")
+
+string iRngTf = input.timeframe("5", "Range timeframe", group = G_R, tooltip = "swings on this timeframe define the fib range. use a chart at or below it.")
+int iRngSw = input.int(3, "Range swing size (bars)", minval = 1, maxval = 10, group = G_R, tooltip = "bars on each side of a swing on the range timeframe. swings are known that many bars late.")
+float iMinRng = input.float(1.5, "Min range size (x ATR)", minval = 0, step = 0.25, group = G_R, tooltip = "smaller legs are not used as a range. ATR(14) of the range timeframe.")
+float iTouch = input.float(0.5, "Shallowest retrace", minval = 0.3, maxval = 0.8, step = 0.05, group = G_R, tooltip = "the retrace has to reach this level. 0.5 is the top of the zone.")
+float iDeep = input.float(0.79, "Deepest retrace", minval = 0.6, maxval = 1, step = 0.01, group = G_R, tooltip = "a close beyond this level ends the range for entries. wicks past it are fine.")
+
+bool iG5 = input.bool(true, "5m", inline = "gp", group = G_G)
+bool iG15 = input.bool(true, "15m", inline = "gp", group = G_G)
+bool iG60 = input.bool(true, "1H", inline = "gp", group = G_G)
+bool iG240 = input.bool(true, "4H", inline = "gp", group = G_G)
+bool iGD = input.bool(false, "Daily", inline = "gp", group = G_G, tooltip = "gap timeframes. timeframes below your chart are ignored.")
+float iGapAtr = input.float(0.15, "Min gap size (x ATR)", minval = 0, step = 0.05, group = G_G, tooltip = "smaller gaps are skipped. ATR(14) of the gap's own timeframe.")
+int iGapHrs = input.int(48, "Gap life (hours)", minval = 2, maxval = 336, group = G_G, tooltip = "a gap is dropped after this long.")
+bool iInv = input.bool(true, "Track inverse gaps", group = G_G, tooltip = "a body close through a gap turns it into an inverse gap for the other side. off drops the gap instead.")
+
+bool iWick = input.bool(true, "Skip when a wickless extreme is in the way", group = G_W, tooltip = "no long with an untaken wickless low below the entry, no short with one above, within the distance below.")
+string iWickTf = input.timeframe("15", "Wickless timeframe", group = G_W, tooltip = "candles on this timeframe are checked for a missing wick. must be at or above your chart timeframe.")
+int iWickTol = input.int(2, "Wick tolerance (ticks)", minval = 0, maxval = 20, group = G_W, tooltip = "a wick this small or smaller counts as no wick.")
+float iWickR = input.float(3, "Block distance (R)", minval = 0.5, step = 0.5, group = G_W, tooltip = "how far from the entry, in multiples of the stop distance, a wickless extreme still blocks the setup.")
+int iWickHrs = input.int(48, "Wickless life (hours)", minval = 2, maxval = 336, group = G_W)
+
+bool iTRng = input.bool(true, "Range extreme", inline = "t1", group = G_T)
+bool iTSwing = input.bool(true, "Internal high / low", inline = "t1", group = G_T)
+bool iTGap = input.bool(true, "Unfilled gap", inline = "t2", group = G_T)
+bool iTWick = input.bool(true, "Wickless extreme", inline = "t2", group = G_T)
+bool iTSess = input.bool(true, "Session high / low", inline = "t3", group = G_T)
+bool iTPd = input.bool(true, "Prev day high / low", inline = "t3", group = G_T, tooltip = "levels a trade can target. sessions: asia 20:00-00:00, london 02:00-05:00, ny am 09:30-11:00, ny pm 13:30-16:00.")
+float iMinR = input.float(0.5, "Min draw distance (R)", minval = 0.25, step = 0.25, group = G_T, tooltip = "TP1 is the nearest draw at least this far away, TP2 the next. none far enough: no setup.")
+
+int iStopBuf = input.int(2, "Stop buffer (ticks)", minval = 0, maxval = 50, group = G_K, tooltip = "the stop sits beyond the sweep extreme by this much.")
+float iMaxStop = input.float(0, "Max stop (points, 0 = off)", minval = 0, group = G_K)
+bool iBE = input.bool(false, "Move stop to entry after TP1", group = G_K)
+bool iSize = input.bool(false, "Sizing on entry label", group = G_K, tooltip = "adds contracts and dollar risk to the entry tag. the numbers are always in the tag tooltip.")
+float iRisk = input.float(300, "Risk per trade ($)", minval = 0, step = 25, group = G_K)
+
+string iMode = input.string("Minimal", "Detail level", options = ["Minimal", "Full"], group = G_D, tooltip = "minimal: ranges being retraced, live gaps, active setups. full: all live ranges and gaps, ended ones, wickless levels.")
+string iTfLimit = input.timeframe("15", "Hide above timeframe", group = G_D, tooltip = "drawings are hidden on charts above this. setups are still tracked and the panel still updates.")
+string iLook = input.string("1 Week", "How far back", options = ["1 Day", "1 Week", "1 Month", "Max"], group = G_D)
+int iMaxGapVis = input.int(4, "Gaps shown", minval = 1, maxval = 20, group = G_D, tooltip = "only limits what is drawn, not what is tracked.")
+int iMaxWkVis = input.int(3, "Wickless levels shown", minval = 1, maxval = 10, group = G_D, tooltip = "per side. only limits what is drawn.")
+int iMaxTradeVis = input.int(8, "Closed trades shown", minval = 1, maxval = 40, group = G_D, tooltip = "only limits what is drawn. active setups always draw.")
+bool iHideDone = input.bool(true, "Hide stopped-out trades", group = G_D, tooltip = "hides trades that ended in STOP, TP1>SL or TIME. winners, break-even trades and active setups stay.")
+bool iFib = input.bool(true, "Show fib range", group = G_D)
+bool iBand = input.bool(true, "Show retrace zone", group = G_D)
+bool iGaps = input.bool(true, "Show gaps", group = G_D)
+bool iWkShow = input.bool(true, "Show wickless levels", group = G_D)
+bool iSweep = input.bool(true, "Show swept liquidity", group = G_D)
+bool iCisdOn = input.bool(true, "Show CISD line", group = G_D)
+bool iStage = input.bool(true, "Show stage tags", group = G_D)
+bool iPend = input.bool(true, "Show pending setups", group = G_D, tooltip = "the dashed CISD guide while armed, and the faint limit with its stop and targets. never alerts.")
+bool iPlan = input.bool(true, "Show SL / TP lines", group = G_D)
+bool iLabels = input.bool(true, "Show labels", group = G_D, tooltip = "off gives lines and boxes only. the panel is controlled separately.")
+bool iXText = input.bool(false, "Show SL / TP text", group = G_D)
+bool iPrices = input.bool(true, "Show prices on labels", group = G_D)
+bool iResTxt = input.bool(false, "Show result on closed trades", group = G_D, tooltip = "adds TP2, STOP etc. to the entry label of closed trades.")
+int iExt = input.int(12, "Line extension (bars)", minval = 2, maxval = 100, group = G_D)
+int iTail = input.int(6, "Entry line tail (bars)", minval = 1, maxval = 60, group = G_D, tooltip = "how many bars the entry line runs past the fill.")
+
+string iPreset = input.string("Default", "Style preset", options = ["Default", "Clean"], group = G_S, tooltip = "clean draws everything in black.")
+color cLong = input.color(#2962FF, "Long", inline = "side", group = G_S)
+color cShort = input.color(#F23645, "Short", inline = "side", group = G_S)
+color cZone = input.color(#787B86, "Gap", inline = "zn", group = G_S)
+int zoneTr = input.int(88, "", minval = 50, maxval = 98, inline = "zn", group = G_S)
+color cFib = input.color(#000000, "Fib", inline = "fb", group = G_S)
+int bandTr = input.int(92, "", minval = 50, maxval = 98, inline = "fb", group = G_S, tooltip = "fib line color and the transparency of the retrace zone.")
+color cCisd = input.color(#000000, "CISD", inline = "cs", group = G_S)
+string cisdSt = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "cs", group = G_S)
+color cPend = input.color(#555A63, "Pending", inline = "pd", group = G_S)
+string pendSt = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "pd", group = G_S)
+int pendT = input.int(60, "Pending limit transparency", minval = 0, maxval = 100, group = G_S, tooltip = "the waiting limit uses the setup color at this transparency and turns solid when it fills.")
+color cRisk = input.color(#000000, "SL / TP", inline = "rk", group = G_S)
+string riskSt = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "rk", group = G_S)
+int riskW = input.int(1, "", minval = 1, maxval = 4, inline = "rk", group = G_S)
+int eW = input.int(2, "Entry line width", minval = 1, maxval = 4, group = G_S)
+string lSz = input.string("Tiny", "Text size: context", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_S)
+string xSz = input.string("Tiny", "Text size: SL / TP", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_S)
+string eSz = input.string("Small", "Text size: entry", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_S)
+
+bool iPanel = input.bool(false, "Show panel", inline = "pn", group = G_P)
+bool iPanelBg = input.bool(true, "Card background", inline = "pn", group = G_P)
+string iPanelPos = input.string("Top Right", "Position", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = G_P)
+string iPanelSz = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = G_P)
+bool iCompact = input.bool(false, "Compact", group = G_P, tooltip = "keeps only the title, range, last result and block rows.")
+
+f_style(string v) => v == "Solid" ? line.style_solid : v == "Dashed" ? line.style_dashed : line.style_dotted
+f_size(string v) => v == "Huge" ? size.huge : v == "Large" ? size.large : v == "Normal" ? size.normal : v == "Small" ? size.small : size.tiny
+f_px(float p) => na(p) ? "-" : str.tostring(p, format.mintick)
+f_pos(string v) => v == "Bottom Right" ? position.bottom_right : v == "Top Left" ? position.top_left : v == "Bottom Left" ? position.bottom_left : position.top_right
+f_resTxt(int r) => r == 1 ? "STOP" : r == 2 ? "TP1" : r == 3 ? "TP2" : r == 4 ? "BE" : r == 5 ? "TIME" : r == 6 ? "TP1>SL" : "-"
+f_tfLab(int s) => s >= 86400 ? "D" : s >= 3600 ? str.tostring(int(s / 3600)) + "H" : str.tostring(int(s / 60)) + "M"
+
+bool clean = iPreset == "Clean"
+f_c(color c) => clean ? #000000 : c
+
+type Gap
+    int dir
+    float hi
+    float lo
+    int t
+    string tf
+    int tfs
+    bool inv
+    bool alive
+    int tEnd
+
+type Wk
+    int kind
+    float p
+    int t
+    string tf
+    bool taken
+    int tTaken
+
+type Rng
+    int id
+    int dir
+    float ext
+    float base
+    int tExt
+    int tBase
+    float pb
+    int pbT
+    float maxDep
+    bool alive
+    int tEnd
+
+type Setup
+    Rng rg
+    int rid
+    int dir
+    int st
+    float extP
+    int extT
+    int extBar
+    float swP
+    int swT
+    float cisd
+    int cisdT
+    float gHi
+    float gLo
+    int gT
+    string gTf
+    bool gInv
+    bool fibOk
+    bool gapOk
+    float dep
+    float entry
+    float stop
+    float tp1
+    float tp2
+    string n1
+    string n2
+    float risk
+    int tArm
+    int tPlan
+    int tFill
+    int barFill
+    int tEnd
+    int res
+    bool tp1Hit
+    bool be
+    bool grade
+
+var array<Gap> gaps = array.new<Gap>()
+var array<Wk> wks = array.new<Wk>()
+var array<Rng> rgs = array.new<Rng>(2)
+var array<Setup> setups = array.new<Setup>()
+var array<float> plP = array.new_float()
+var array<int> plT = array.new<int>()
+var array<float> phP = array.new_float()
+var array<int> phT = array.new<int>()
+var array<float> rvP = array.new_float(2, na)
+var array<int> rvT = array.new<int>(2, na)
+var array<float> rhH = array.new_float(2, na)
+var array<float> rlH = array.new_float(2, na)
+var array<int> ctr = array.new<int>(1, 0)
+var array<string> msg = array.new<string>(2, "-")
+var array<float> ssH = array.new_float(4, na)
+var array<float> ssL = array.new_float(4, na)
+var array<float> scH = array.new_float(4, na)
+var array<float> scL = array.new_float(4, na)
+var array<bool> ssIn = array.new_bool(4, false)
+var array<string> ssNm = array.from("ASIA", "LDN", "AM", "PM")
+var array<line> gLn = array.new<line>()
+var array<label> gLb = array.new<label>()
+var array<box> gBx = array.new<box>()
+var float dnTop = na
+var int dnT = na
+var float upBot = na
+var int upT = na
+var bool dnPrev = false
+var bool upPrev = false
+var table pn = na
+
+float tick = syminfo.mintick
+float pv = syminfo.pointvalue
+int tfSec = timeframe.in_seconds()
+int tfMs = tfSec * 1000
+bool chartOk = timeframe.isintraday and chart.is_standard and tfSec <= timeframe.in_seconds(iRngTf)
+bool mkOk = chartOk and tfSec <= timeframe.in_seconds(iTfLimit)
+bool wkOk = timeframe.in_seconds(iWickTf) >= tfSec
+int lbDays = iLook == "1 Day" ? 1 : iLook == "1 Week" ? 7 : iLook == "1 Month" ? 31 : 36500
+int cutT = last_bar_time - lbDays * DAY_MS
+
+f_piv(int n) =>
+    float ph = ta.pivothigh(high, n, n)
+    float pl = ta.pivotlow(low, n, n)
+    float a = ta.atr(14)
+    [ph[1], pl[1], time[n + 1], a[1]]
+
+f_gap() =>
+    float a = ta.atr(14)
+    int d = low[1] > high[3] ? 1 : high[1] < low[3] ? -1 : 0
+    float tp = d == 1 ? low[1] : d == -1 ? low[3] : na
+    float bt = d == 1 ? high[3] : d == -1 ? high[1] : na
+    [d, tp, bt, time[2], a[1]]
+
+f_wk(float tol) =>
+    float bh = math.max(open[1], close[1])
+    float bl = math.min(open[1], close[1])
+    bool real = close[1] != open[1]
+    bool noUp = real and high[1] - bh <= tol
+    bool noDn = real and bl - low[1] <= tol
+    [noUp ? high[1] : na, noDn ? low[1] : na, time[1]]
+
+[rPh, rPl, rPt, rAtr] = request.security(syminfo.tickerid, iRngTf, f_piv(iRngSw), lookahead = barmerge.lookahead_on)
+[k5d, k5h, k5l, k5t, k5a] = request.security(syminfo.tickerid, "5", f_gap(), lookahead = barmerge.lookahead_on)
+[k15d, k15h, k15l, k15t, k15a] = request.security(syminfo.tickerid, "15", f_gap(), lookahead = barmerge.lookahead_on)
+[k60d, k60h, k60l, k60t, k60a] = request.security(syminfo.tickerid, "60", f_gap(), lookahead = barmerge.lookahead_on)
+[k240d, k240h, k240l, k240t, k240a] = request.security(syminfo.tickerid, "240", f_gap(), lookahead = barmerge.lookahead_on)
+[kDd, kDh, kDl, kDt, kDa] = request.security(syminfo.tickerid, "D", f_gap(), lookahead = barmerge.lookahead_on)
+[wH, wL, wT] = request.security(syminfo.tickerid, iWickTf, f_wk(iWickTol * syminfo.mintick), lookahead = barmerge.lookahead_on)
+[pdh, pdl] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+
+bool rEv = rPt != rPt[1]
+bool e5 = iG5 and tfSec <= 300 and k5d != 0 and k5t != k5t[1]
+bool e15 = iG15 and tfSec <= 900 and k15d != 0 and k15t != k15t[1]
+bool e60 = iG60 and tfSec <= 3600 and k60d != 0 and k60t != k60t[1]
+bool e240 = iG240 and tfSec <= 14400 and k240d != 0 and k240t != k240t[1]
+bool eD = iGD and kDd != 0 and kDt != kDt[1]
+bool wEv = iWick and wkOk and wT != wT[1]
+
+bool inAsia = not na(time(timeframe.period, "2000-0000", NY))
+bool inLdn = not na(time(timeframe.period, "0200-0500", NY))
+bool inAm = not na(time(timeframe.period, "0930-1100", NY))
+bool inPm = not na(time(timeframe.period, "1330-1600", NY))
+
+float pLo = ta.pivotlow(low, iSw, iSw)
+float pHi = ta.pivothigh(high, iSw, iSw)
+
+f_sess(int k, bool inS) =>
+    bool was = array.get(ssIn, k)
+    if inS
+        float h0 = array.get(scH, k)
+        float l0 = array.get(scL, k)
+        array.set(scH, k, na(h0) ? high : math.max(h0, high))
+        array.set(scL, k, na(l0) ? low : math.min(l0, low))
+    else if was
+        array.set(ssH, k, array.get(scH, k))
+        array.set(ssL, k, array.get(scL, k))
+        array.set(scH, k, na)
+        array.set(scL, k, na)
+    array.set(ssIn, k, inS)
+    true
+
+f_pb(int d, int t) =>
+    float p = d == 1 ? low : high
+    int pt = time
+    int n = math.min(math.max(int((time - t) / tfMs), 0) + 1, SCAN_CAP)
+    for i = 0 to n
+        float v = d == 1 ? low[i] : high[i]
+        if not na(v) and (d == 1 ? v < p : v > p)
+            p := v
+            pt := time[i]
+    [p, pt]
+
+f_rSeed(int d, float ep, int et, float bp, int bt) =>
+    array.set(ctr, 0, array.get(ctr, 0) + 1)
+    [pb, pbT] = f_pb(d, et)
+    float span = math.abs(ep - bp)
+    float dep = d == 1 ? (ep - pb) / span : (pb - ep) / span
+    array.set(rgs, d == 1 ? 0 : 1, Rng.new(id = array.get(ctr, 0), dir = d, ext = ep, base = bp, tExt = et, tBase = bt, pb = pb, pbT = pbT, maxDep = dep, alive = true))
+    true
+
+f_rPivot(int kind, float p, int t, float atr) =>
+    if kind == 1
+        float bp = array.get(rvP, 1)
+        int bt = array.get(rvT, 1)
+        array.set(rvP, 0, p)
+        array.set(rvT, 0, t)
+        array.unshift(rhH, p)
+        array.pop(rhH)
+        Rng cur = array.get(rgs, 0)
+        bool free = na(cur) or not cur.alive
+        if free and not na(bp) and bt < t and p - bp >= iMinRng * atr
+            f_rSeed(1, p, t, bp, bt)
+    else
+        float bp = array.get(rvP, 0)
+        int bt = array.get(rvT, 0)
+        array.set(rvP, 1, p)
+        array.set(rvT, 1, t)
+        array.unshift(rlH, p)
+        array.pop(rlH)
+        Rng cur = array.get(rgs, 1)
+        bool free = na(cur) or not cur.alive
+        if free and not na(bp) and bt < t and bp - p >= iMinRng * atr
+            f_rSeed(-1, p, t, bp, bt)
+    true
+
+f_rngStep(Rng r) =>
+    int d = r.dir
+    float span = math.abs(r.ext - r.base)
+    if (d == 1 ? low < r.pb : high > r.pb)
+        r.pb := d == 1 ? low : high
+        r.pbT := time
+    float dep = d == 1 ? (r.ext - low) / span : (high - r.ext) / span
+    r.maxDep := math.max(r.maxDep, dep)
+    float cd = d == 1 ? (r.ext - close) / span : (close - r.ext) / span
+    bool brk = d == 1 ? high > r.ext : low < r.ext
+    if cd > iDeep
+        r.alive := false
+        r.tEnd := time
+    else if brk
+        float ne = d == 1 ? high : low
+        if r.maxDep >= iTouch
+            float nb = r.pb
+            int nbt = r.pbT
+            r.alive := false
+            r.tEnd := time
+            array.set(ctr, 0, array.get(ctr, 0) + 1)
+            array.set(rgs, d == 1 ? 0 : 1, Rng.new(id = array.get(ctr, 0), dir = d, ext = ne, base = nb, tExt = time, tBase = nbt, pb = ne, pbT = time, maxDep = 0.0, alive = true))
+        else
+            r.ext := ne
+            r.tExt := time
+            r.pb := ne
+            r.pbT := time
+            r.maxDep := 0.0
+    true
+
+f_regGap(int d, float tp, float bt, int t, float atr, int tfs) =>
+    if tp - bt >= iGapAtr * atr
+        array.push(gaps, Gap.new(dir = d, hi = tp, lo = bt, t = t, tf = f_tfLab(tfs), tfs = tfs, inv = false, alive = true))
+        if array.size(gaps) > GAP_CAP
+            array.shift(gaps)
+    true
+
+f_gapStep() =>
+    int n = array.size(gaps)
+    if n > 0
+        for k = 0 to n - 1
+            Gap g = array.get(gaps, k)
+            if g.alive
+                if time - g.t > iGapHrs * 3600000
+                    g.alive := false
+                    g.tEnd := time
+                else if not g.inv
+                    if (g.dir == 1 ? close < g.lo : close > g.hi)
+                        if iInv
+                            g.inv := true
+                        else
+                            g.alive := false
+                        g.tEnd := time
+                else
+                    if (g.dir == 1 ? close > g.hi : close < g.lo)
+                        g.alive := false
+                        g.tEnd := time
+    true
+
+f_gapTap(int d) =>
+    bool fnd = false
+    float gh = na
+    float gl = na
+    int gt = na
+    string gtf = ""
+    bool gi = false
+    int best = 0
+    int n = array.size(gaps)
+    if n > 0
+        for k = n - 1 to 0
+            Gap g = array.get(gaps, k)
+            int sup = g.inv ? -g.dir : g.dir
+            bool tap = g.alive and sup == d and (d == 1 ? (low <= g.hi and close >= g.lo) : (high >= g.lo and close <= g.hi))
+            if tap and g.tfs > best
+                best := g.tfs
+                fnd := true
+                gh := g.hi
+                gl := g.lo
+                gt := g.t
+                gtf := g.tf
+                gi := g.inv
+    [fnd, gh, gl, gt, gtf, gi]
+
+f_regWk(float h, float l, int t) =>
+    if not na(h)
+        array.push(wks, Wk.new(kind = 1, p = h, t = t, tf = f_tfLab(timeframe.in_seconds(iWickTf)), taken = false))
+    if not na(l)
+        array.push(wks, Wk.new(kind = -1, p = l, t = t, tf = f_tfLab(timeframe.in_seconds(iWickTf)), taken = false))
+    if array.size(wks) > WK_CAP
+        array.shift(wks)
+    true
+
+f_wkStep() =>
+    int n = array.size(wks)
+    if n > 0
+        for k = 0 to n - 1
+            Wk w = array.get(wks, k)
+            if not w.taken
+                if (w.kind == 1 ? high > w.p : low < w.p)
+                    w.taken := true
+                    w.tTaken := time
+                else if time - w.t > iWickHrs * 3600000
+                    w.taken := true
+                    w.tTaken := time
+    true
+
+f_wkBlock(int d, float ep, float risk) =>
+    bool blocked = false
+    int n = array.size(wks)
+    if n > 0
+        for k = 0 to n - 1
+            Wk w = array.get(wks, k)
+            if not w.taken and w.kind == -d
+                float dist = d == 1 ? ep - w.p : w.p - ep
+                if dist > 0 and dist <= iWickR * risk
+                    blocked := true
+    blocked
+
+f_trendOk(int d) =>
+    float h0 = array.get(rhH, 0)
+    float h1 = array.get(rhH, 1)
+    float l0 = array.get(rlH, 0)
+    float l1 = array.get(rlH, 1)
+    bool ok = false
+    if not na(h0) and not na(h1) and not na(l0) and not na(l1)
+        ok := d == 1 ? (h0 > h1 and l0 > l1) : (h0 < h1 and l0 < l1)
+    ok
+
+f_liq(int d) =>
+    array<float> ap = d == 1 ? plP : phP
+    array<int> at = d == 1 ? plT : phT
+    bool hit = false
+    float top = na
+    int tt = na
+    int n = array.size(ap)
+    if n > 0
+        for k = 0 to n - 1
+            float p = array.get(ap, k)
+            if not na(p) and (d == 1 ? low < p : high > p)
+                if time - array.get(at, k) <= iLiqWin * 60000
+                    if not hit or (d == 1 ? p > top : p < top)
+                        top := p
+                        tt := array.get(at, k)
+                    hit := true
+                array.set(ap, k, na)
+    [hit, top, tt]
+
+f_targets(int d, float entry, float risk, Rng rg) =>
+    array<float> cp = array.new_float()
+    array<string> cn = array.new_string()
+    if iTRng and not na(rg)
+        array.push(cp, rg.ext)
+        array.push(cn, "RNG")
+    if iTSwing
+        array<float> ap = d == 1 ? phP : plP
+        int na0 = array.size(ap)
+        if na0 > 0
+            for k = 0 to na0 - 1
+                float p = array.get(ap, k)
+                if not na(p)
+                    array.push(cp, p)
+                    array.push(cn, d == 1 ? "HIGH" : "LOW")
+    if iTGap
+        int ng = array.size(gaps)
+        if ng > 0
+            for k = 0 to ng - 1
+                Gap g = array.get(gaps, k)
+                int sup = g.inv ? -g.dir : g.dir
+                if g.alive and sup == -d
+                    array.push(cp, d == 1 ? g.lo : g.hi)
+                    array.push(cn, g.tf + (g.inv ? " IFVG" : " FVG"))
+    if iTWick
+        int nw = array.size(wks)
+        if nw > 0
+            for k = 0 to nw - 1
+                Wk w = array.get(wks, k)
+                if not w.taken and w.kind == d
+                    array.push(cp, w.p)
+                    array.push(cn, "WKL " + w.tf)
+    if iTSess
+        for k = 0 to 3
+            float v = d == 1 ? array.get(ssH, k) : array.get(ssL, k)
+            if not na(v)
+                array.push(cp, v)
+                array.push(cn, array.get(ssNm, k) + (d == 1 ? " H" : " L"))
+    if iTPd
+        float v = d == 1 ? pdh : pdl
+        if not na(v)
+            array.push(cp, v)
+            array.push(cn, d == 1 ? "PDH" : "PDL")
+    float minD = (iRules == "Filtered" ? math.max(iMinR, 1.0) : iMinR) * risk
+    float d1 = 1e10
+    float t1 = na
+    string n1 = "-"
+    float d2 = 1e10
+    float t2 = na
+    string n2 = "-"
+    int m = array.size(cp)
+    if m > 0
+        for k = 0 to m - 1
+            float dist = d == 1 ? array.get(cp, k) - entry : entry - array.get(cp, k)
+            if dist >= minD and dist < d1
+                d1 := dist
+                t1 := array.get(cp, k)
+                n1 := array.get(cn, k)
+        if not na(t1)
+            for k = 0 to m - 1
+                float dist = d == 1 ? array.get(cp, k) - entry : entry - array.get(cp, k)
+                if dist > d1 + tick and dist < d2
+                    d2 := dist
+                    t2 := array.get(cp, k)
+                    n2 := array.get(cn, k)
+    [t1, n1, t2, n2]
+
+f_kill(Setup s, string why) =>
+    s.st := 0
+    array.set(msg, 0, why)
+    true
+
+f_close(Setup s, int code) =>
+    s.st := 5
+    s.res := code
+    s.tEnd := time
+    array.set(msg, 1, f_resTxt(code) + (s.dir == 1 ? " L" : " S"))
+    true
+
+f_plan(Setup s) =>
+    int d = s.dir
+    float ep = iEntry == "Retrace to CISD" ? s.cisd : close
+    float sp = d == 1 ? s.extP - iStopBuf * tick : s.extP + iStopBuf * tick
+    bool valid = d == 1 ? (sp < ep and ep <= close) : (sp > ep and ep >= close)
+    float risk = math.abs(ep - sp)
+    [t1, n1, t2, n2] = f_targets(d, ep, risk, s.rg)
+    string bad = ""
+    if not valid
+        bad := "BAD PLAN"
+    else if risk <= tick
+        bad := "BAD RISK"
+    else if iMaxStop > 0 and risk > iMaxStop
+        bad := "STOP TOO WIDE"
+    else if na(t1)
+        bad := "NO DRAW"
+    else if iRules == "Filtered" and not f_trendOk(d)
+        bad := "TREND"
+    else if iWick and f_wkBlock(d, ep, risk)
+        bad := "WICKLESS"
+    if bad != ""
+        f_kill(s, bad)
+    else
+        s.entry := ep
+        s.stop := sp
+        s.risk := risk
+        s.tp1 := t1
+        s.n1 := n1
+        s.tp2 := t2
+        s.n2 := n2
+        s.tPlan := time
+        s.grade := s.fibOk and s.gapOk and s.dep >= 0.618
+        s.st := 3
+        array.set(msg, 0, "-")
+        s.barFill := bar_index
+        if iEntry == "On CISD close"
+            s.st := 4
+            s.tFill := time
+    true
+
+f_step(Setup s) =>
+    int sig = 0
+    int d = s.dir
+    if s.st == 2
+        float span = na(s.rg) ? na : math.abs(s.rg.ext - s.rg.base)
+        float cd = na(s.rg) ? na : (d == 1 ? (s.rg.ext - close) / span : (close - s.rg.ext) / span)
+        bool fibAlive = s.fibOk and not na(cd) and cd <= iDeep
+        bool gapAlive = s.gapOk and (d == 1 ? close >= s.gLo : close <= s.gHi)
+        bool zoneAlive = iZone == "Fib + Gap" ? (fibAlive and gapAlive) : (fibAlive or gapAlive)
+        if time - s.extT > iSetWin * 60000
+            f_kill(s, "NO CISD")
+        else if not zoneAlive
+            f_kill(s, s.fibOk and not fibAlive ? "OTE LOST" : "GAP BROKE")
+        else
+            bool newExt = d == 1 ? low < s.extP : high > s.extP
+            if newExt
+                s.extP := d == 1 ? low : high
+                s.extBar := bar_index
+                s.extT := time
+                s.cisd := d == 1 ? dnTop : upBot
+                s.cisdT := d == 1 ? dnT : upT
+                if not na(s.rg)
+                    float dl = d == 1 ? (s.rg.ext - low) / span : (high - s.rg.ext) / span
+                    s.dep := math.max(s.dep, dl)
+            bool brk = not na(s.cisd) and (d == 1 ? close > s.cisd : close < s.cisd)
+            if brk
+                f_plan(s)
+                if s.st == 4
+                    sig := d
+    else if s.st == 3
+        bool fill = d == 1 ? low <= s.entry : high >= s.entry
+        bool hitStop = d == 1 ? low <= s.stop : high >= s.stop
+        bool taken = d == 1 ? high >= s.tp1 : low <= s.tp1
+        if bar_index > s.barFill
+            if fill
+                s.st := 4
+                s.tFill := time
+                s.barFill := bar_index
+                sig := d
+                if hitStop
+                    f_close(s, 1)
+            else if taken
+                f_kill(s, "DRAW TAKEN")
+            else if time - s.tPlan > iPendMin * 60000
+                f_kill(s, "LIMIT EXPIRED")
+            else if hitStop
+                f_kill(s, "STOP FIRST")
+    else if s.st == 4
+        if bar_index > s.barFill
+            float lvl = s.be ? s.entry : s.stop
+            bool hitS = d == 1 ? low <= lvl : high >= lvl
+            bool hit2 = not na(s.tp2) and (d == 1 ? high >= s.tp2 : low <= s.tp2)
+            bool hit1 = d == 1 ? high >= s.tp1 : low <= s.tp1
+            if hitS
+                f_close(s, s.be ? 4 : (s.tp1Hit ? 6 : 1))
+            else if hit2
+                f_close(s, 3)
+            else if hit1
+                if na(s.tp2)
+                    f_close(s, 2)
+                else if not s.tp1Hit
+                    s.tp1Hit := true
+                    if iBE
+                        s.be := true
+            if s.st == 4 and time - s.tFill > iTradeH * 3600000
+                f_close(s, 5)
+    sig
+
+f_seed(int d, float swP, int swT) =>
+    bool dirOk = iDir == "Both" or (iDir == "Long only" and d == 1) or (iDir == "Short only" and d == -1)
+    Rng r = array.get(rgs, d == 1 ? 0 : 1)
+    bool rOk = not na(r) and r.alive
+    float span = rOk ? math.abs(r.ext - r.base) : na
+    float dl = rOk ? (d == 1 ? (r.ext - low) / span : (high - r.ext) / span) : na
+    float dc = rOk ? (d == 1 ? (r.ext - close) / span : (close - r.ext) / span) : na
+    bool fibOk = rOk and dl >= iTouch and dc <= iDeep
+    [gOk, gh, gl, gt, gtf, gi] = f_gapTap(d)
+    bool zoneOk = iZone == "Fib + Gap" ? (fibOk and gOk) : iZone == "Fib or Gap" ? (fibOk or gOk) : gOk
+    float cs = d == 1 ? dnTop : upBot
+    int cst = d == 1 ? dnT : upT
+    if dirOk and zoneOk and not na(cs)
+        int act = 0
+        bool dup = false
+        int n = array.size(setups)
+        if n > 0
+            for k = 0 to n - 1
+                Setup q = array.get(setups, k)
+                if q.st >= 2 and q.st <= 4
+                    act += 1
+                if q.dir == d and (q.st == 2 or q.st == 3)
+                    dup := true
+        if dup
+            array.set(msg, 0, "MERGED")
+        else if act >= iMaxSetups
+            array.set(msg, 0, "SETUP CAP")
+        else
+            array.push(setups, Setup.new(rg = rOk ? r : na, rid = rOk ? r.id : 0, dir = d, st = 2, extP = d == 1 ? low : high, extT = time, extBar = bar_index, swP = swP, swT = swT, cisd = cs, cisdT = cst, gHi = gh, gLo = gl, gT = gt, gTf = gtf, gInv = gi, fibOk = fibOk, gapOk = gOk, dep = fibOk ? dl : 0.0, tArm = time, barFill = 0))
+    true
+
+bool longSig = false
+bool shortSig = false
+
+if chartOk and barstate.isconfirmed
+    if not na(pLo)
+        array.push(plP, pLo)
+        array.push(plT, time[iSw])
+        if array.size(plP) > PIV_CAP
+            array.shift(plP)
+            array.shift(plT)
+    if not na(pHi)
+        array.push(phP, pHi)
+        array.push(phT, time[iSw])
+        if array.size(phP) > PIV_CAP
+            array.shift(phP)
+            array.shift(phT)
+    f_sess(0, inAsia)
+    f_sess(1, inLdn)
+    f_sess(2, inAm)
+    f_sess(3, inPm)
+    bool bearB = close < open
+    bool bullB = close > open
+    if bearB and not dnPrev
+        dnTop := open
+        dnT := time
+    if bullB and not upPrev
+        upBot := open
+        upT := time
+    dnPrev := bearB
+    upPrev := bullB
+    if rEv
+        if not na(rPh)
+            f_rPivot(1, rPh, rPt, rAtr)
+        if not na(rPl)
+            f_rPivot(-1, rPl, rPt, rAtr)
+    if e5
+        f_regGap(k5d, k5h, k5l, k5t, k5a, 300)
+    if e15
+        f_regGap(k15d, k15h, k15l, k15t, k15a, 900)
+    if e60
+        f_regGap(k60d, k60h, k60l, k60t, k60a, 3600)
+    if e240
+        f_regGap(k240d, k240h, k240l, k240t, k240a, 14400)
+    if eD
+        f_regGap(kDd, kDh, kDl, kDt, kDa, 86400)
+    if wEv
+        f_regWk(wH, wL, wT)
+    Rng bu = array.get(rgs, 0)
+    Rng be = array.get(rgs, 1)
+    if not na(bu) and bu.alive
+        f_rngStep(bu)
+    if not na(be) and be.alive
+        f_rngStep(be)
+    f_gapStep()
+    f_wkStep()
+    [hL, pL, tL] = f_liq(1)
+    [hS, pS, tS] = f_liq(-1)
+    if hL
+        f_seed(1, pL, tL)
+    if hS
+        f_seed(-1, pS, tS)
+    if array.size(setups) > 0
+        for k = 0 to array.size(setups) - 1
+            Setup s = array.get(setups, k)
+            if s.st >= 2 and s.st <= 4
+                int r = f_step(s)
+                if r == 1
+                    longSig := true
+                if r == -1
+                    shortSig := true
+    int guard = 0
+    while array.size(setups) > 80 and guard < 100
+        Setup q = array.shift(setups)
+        if q.st >= 2 and q.st <= 4
+            array.push(setups, q)
+        guard += 1
+
+f_ln(int x1, float y1, int x2, float y2, color c, string st, int w) =>
+    line l = line.new(x1, y1, x2, y2, xloc = xloc.bar_time, color = c, style = f_style(st), width = w)
+    array.push(gLn, l)
+    true
+
+f_lb(int x, float y, string txt, string sty, color c, string sz, string tip) =>
+    label l = label.new(x, y, txt, xloc = xloc.bar_time, style = sty, color = color.new(color.white, 100), textcolor = c, size = f_size(sz), text_font_family = font.family_monospace, tooltip = tip)
+    array.push(gLb, l)
+    true
+
+f_bx(int x1, float t, int x2, float b, color bg) =>
+    box bx = box.new(x1, t, x2, b, xloc = xloc.bar_time, border_color = color.new(bg, 100), bgcolor = bg)
+    array.push(gBx, bx)
+    true
+
+f_clear() =>
+    while array.size(gLn) > 0
+        line.delete(array.pop(gLn))
+    while array.size(gLb) > 0
+        label.delete(array.pop(gLb))
+    while array.size(gBx) > 0
+        box.delete(array.pop(gBx))
+    true
+
+f_con(Setup s) =>
+    float rpc = math.abs(s.entry - s.stop) * pv
+    int n = rpc > 0 ? int(math.floor(iRisk / rpc)) : 0
+    [n, n * rpc]
+
+f_hasSetup(int rid) =>
+    bool has = false
+    int n = array.size(setups)
+    if n > 0
+        for k = 0 to n - 1
+            Setup q = array.get(setups, k)
+            if q.rid == rid and q.st >= 2 and q.st <= 4
+                has := true
+    has
+
+f_fibLine(Rng r, int x0, int x1, float k, string st, string txt) =>
+    float y = r.ext - k * (r.ext - r.base)
+    f_ln(x0, y, x1, y, f_c(cFib), st, 1)
+    if iLabels
+        f_lb(x1, y, iPrices ? txt + " " + f_px(y) : txt, label.style_label_left, f_c(cFib), lSz, "")
+    true
+
+f_drawRng(Rng r, int xr) =>
+    int x0 = math.min(r.tExt, r.tBase)
+    int x1 = r.alive ? xr : r.tEnd
+    if x1 > x0
+        if iBand
+            float yA = r.ext - iTouch * (r.ext - r.base)
+            float yB = r.ext - iDeep * (r.ext - r.base)
+            f_bx(x0, math.max(yA, yB), x1, math.min(yA, yB), color.new(f_c(cFib), bandTr))
+        f_fibLine(r, x0, x1, 0.0, "Solid", "0")
+        f_fibLine(r, x0, x1, 1.0, "Solid", "1")
+        f_fibLine(r, x0, x1, 0.5, "Dotted", "0.5")
+        f_fibLine(r, x0, x1, 0.618, "Dotted", "0.618")
+        f_fibLine(r, x0, x1, 0.705, "Dotted", "0.705")
+        f_fibLine(r, x0, x1, iDeep, "Dotted", str.tostring(iDeep))
+    true
+
+f_drawRanges(int xr) =>
+    for i = 0 to 1
+        Rng r = array.get(rgs, i)
+        if not na(r) and iFib
+            float span = math.abs(r.ext - r.base)
+            float cd = r.dir == 1 ? (r.ext - close) / span : (close - r.ext) / span
+            bool near = r.alive and (cd >= 0.3 or f_hasSetup(r.id))
+            bool full = iMode == "Full" and (r.alive or r.tEnd >= cutT)
+            if near or full
+                f_drawRng(r, xr)
+    true
+
+f_drawGaps(int xr) =>
+    int shown = 0
+    int n = array.size(gaps)
+    if n > 0 and iGaps
+        for k = n - 1 to 0
+            Gap g = array.get(gaps, k)
+            bool vis = shown < iMaxGapVis and g.t >= cutT and (g.alive or (iMode == "Full" and g.tEnd >= cutT))
+            if vis
+                shown += 1
+                int xe = g.alive ? xr : g.tEnd
+                if xe > g.t
+                    f_bx(g.t, g.hi, xe, g.lo, color.new(f_c(cZone), g.alive ? zoneTr : math.min(zoneTr + 6, 100)))
+                    f_ln(g.t, (g.hi + g.lo) / 2, xe, (g.hi + g.lo) / 2, f_c(cFib), "Dotted", 1)
+                    if iLabels
+                        f_lb(g.t, (g.hi + g.lo) / 2, g.tf + (g.inv ? " IFVG" : " FVG"), label.style_label_left, f_c(cFib), lSz, g.alive ? "" : "ended")
+    true
+
+f_drawWicks(int xr) =>
+    int nh = 0
+    int nl = 0
+    int n = array.size(wks)
+    if n > 0 and iWkShow
+        for k = n - 1 to 0
+            Wk w = array.get(wks, k)
+            bool side = w.kind == 1
+            bool room = side ? nh < iMaxWkVis : nl < iMaxWkVis
+            bool vis = room and w.t >= cutT and (not w.taken or (iMode == "Full" and w.tTaken >= cutT))
+            if vis
+                if side
+                    nh += 1
+                else
+                    nl += 1
+                int xe = w.taken ? w.tTaken : xr
+                if xe > w.t
+                    f_ln(w.t, w.p, xe, w.p, f_c(cFib), "Dotted", 1)
+                    if iLabels
+                        f_lb(w.t, w.p, "WKL " + w.tf, side ? label.style_label_down : label.style_label_up, f_c(cFib), lSz, "wickless " + (side ? "high" : "low") + " " + f_px(w.p))
+    true
+
+f_drawSetup(Setup s, int xr) =>
+    int d = s.dir
+    color dc = f_c(d == 1 ? cLong : cShort)
+    bool done = s.st == 5
+    bool bad = done and (s.res == 1 or s.res == 5 or s.res == 6)
+    color ec = bad ? color.gray : dc
+    int xe = s.st == 4 or s.st == 5 ? s.tFill + iTail * tfMs : xr
+    string lnk = d == 1 ? "L" : "S"
+    [nc, usd] = f_con(s)
+    string sty = d == 1 ? label.style_label_up : label.style_label_down
+    if iGaps and s.gapOk and not na(s.gT)
+        bool live = false
+        int ng = array.size(gaps)
+        if ng > 0
+            for k = 0 to ng - 1
+                Gap g = array.get(gaps, k)
+                if g.alive and g.t == s.gT and g.hi == s.gHi
+                    live := true
+        if not live and xe > s.gT
+            f_bx(s.gT, s.gHi, xe, s.gLo, color.new(f_c(cZone), zoneTr))
+            if iLabels
+                f_lb(s.gT, (s.gHi + s.gLo) / 2, s.gTf + (s.gInv ? " IFVG" : " FVG"), label.style_label_left, f_c(cFib), lSz, "gap the sweep tapped")
+    if iSweep and not na(s.swT)
+        f_ln(s.swT, s.swP, s.extT, s.swP, f_c(cRisk), "Dotted", 1)
+        if iLabels
+            f_lb(s.swT, s.swP, "$$$", d == 1 ? label.style_label_down : label.style_label_up, f_c(cRisk), lSz, "internal liquidity swept")
+    if s.st == 2
+        if iPend
+            if not na(s.cisd) and not na(s.cisdT)
+                f_ln(s.cisdT, s.cisd, xr, s.cisd, f_c(cPend), pendSt, 1)
+                if iLabels
+                    f_lb(xr, s.cisd, "CISD? " + f_px(s.cisd), label.style_label_left, f_c(cPend), lSz, "armed " + lnk + ". a body close through this level confirms the change in state of delivery.")
+            if iStage and iLabels
+                f_lb(s.extT, s.extP, "SWEEP", sty, f_c(cPend), lSz, "sweep extreme the stop is built from")
+    else
+        if iCisdOn and not na(s.cisd) and not na(s.cisdT)
+            f_ln(s.cisdT, s.cisd, s.tPlan, s.cisd, f_c(cCisd), cisdSt, 1)
+            if iLabels
+                f_lb(s.tPlan, s.cisd, "CISD", label.style_label_left, f_c(cCisd), lSz, "confirmed on a body close")
+        if s.st == 3 and iPend
+            color pk = color.new(dc, pendT)
+            f_ln(s.tPlan, s.entry, xr, s.entry, pk, pendSt, eW)
+            if iLabels
+                f_lb(xr, s.entry, "LIMIT " + f_px(s.entry), label.style_label_left, pk, eSz, "pending. not a fill.")
+            if iPlan
+                color pc = color.new(f_c(cRisk), 45)
+                f_ln(s.tPlan, s.stop, xr, s.stop, pc, riskSt, riskW)
+                f_ln(s.tPlan, s.tp1, xr, s.tp1, pc, riskSt, riskW)
+                if not na(s.tp2)
+                    f_ln(s.tPlan, s.tp2, xr, s.tp2, pc, riskSt, riskW)
+                if iLabels and iXText
+                    f_lb(xr, s.stop, iPrices ? "SL " + f_px(s.stop) : "SL", label.style_label_left, pc, xSz, "")
+                    f_lb(xr, s.tp1, iPrices ? "TP1 " + s.n1 + " " + f_px(s.tp1) : "TP1 " + s.n1, label.style_label_left, pc, xSz, "")
+                    if not na(s.tp2)
+                        f_lb(xr, s.tp2, iPrices ? "TP2 " + s.n2 + " " + f_px(s.tp2) : "TP2 " + s.n2, label.style_label_left, pc, xSz, "")
+        if s.st == 4 or s.st == 5
+            f_ln(s.tPlan, s.entry, xe, s.entry, ec, "Solid", eW)
+            if iLabels
+                string tag = (d == 1 ? "CISDOT+" : "CISDOT-") + (s.grade ? " ●" : "") + (iSize ? " " + str.tostring(nc) + " contracts = $" + str.tostring(math.round(usd)) : "") + (done and iResTxt ? " " + f_resTxt(s.res) : "")
+                string tip = "NasdaqAle " + (d == 1 ? "long" : "short") + "\nentry " + f_px(s.entry) + "\nstop " + f_px(s.stop) + "\nrisk " + str.tostring(s.risk, format.mintick) + " pts\n" + str.tostring(nc) + " contracts = $" + str.tostring(math.round(usd)) + "\nTP1 " + s.n1 + " " + f_px(s.tp1) + "\nTP2 " + (na(s.tp2) ? "-" : s.n2 + " " + f_px(s.tp2)) + "\nzone " + (s.fibOk ? "fib " + str.tostring(s.dep, "#.###") : "") + (s.fibOk and s.gapOk ? " + " : "") + (s.gapOk ? s.gTf + (s.gInv ? " IFVG" : " FVG") : "")
+                f_lb(xe, s.entry, tag, label.style_label_left, ec, eSz, tip)
+            if iPlan
+                color rc = f_c(cRisk)
+                f_ln(s.tFill, s.stop, xe, s.stop, rc, riskSt, riskW)
+                f_ln(s.tFill, s.tp1, xe, s.tp1, rc, riskSt, riskW)
+                if not na(s.tp2)
+                    f_ln(s.tFill, s.tp2, xe, s.tp2, rc, riskSt, riskW)
+                if s.tp1Hit and iBE
+                    f_ln(s.tFill, s.entry, xe, s.entry, clean ? #000000 : #FF9800, riskSt, riskW)
+                if iLabels and iXText
+                    f_lb(xe, s.stop, iPrices ? "SL " + f_px(s.stop) : "SL", label.style_label_left, rc, xSz, "")
+                    f_lb(xe, s.tp1, iPrices ? "TP1 " + s.n1 + " " + f_px(s.tp1) : "TP1 " + s.n1, label.style_label_left, rc, xSz, "")
+                    if not na(s.tp2)
+                        f_lb(xe, s.tp2, iPrices ? "TP2 " + s.n2 + " " + f_px(s.tp2) : "TP2 " + s.n2, label.style_label_left, rc, xSz, "")
+                    if s.tp1Hit and iBE
+                        f_lb(xe, s.entry, "BE", label.style_label_left, clean ? #000000 : #FF9800, xSz, "")
+    true
+
+f_drawSetups(int xr) =>
+    int closed = 0
+    int n = array.size(setups)
+    if n > 0
+        for k = n - 1 to 0
+            Setup s = array.get(setups, k)
+            bool act = s.st >= 2 and s.st <= 4
+            bool cl = s.st == 5 and closed < iMaxTradeVis and not (iHideDone and (s.res == 1 or s.res == 5 or s.res == 6))
+            if (act or cl) and s.tArm >= cutT
+                if cl
+                    closed += 1
+                f_drawSetup(s, xr)
+    true
+
+f_cell(table t, int c, int r, string txt, color tc, color bg, string al) =>
+    table.cell(t, c, r, txt, text_color = tc, text_size = f_size(iPanelSz), text_font_family = font.family_monospace, bgcolor = bg, text_halign = al)
+    true
+
+f_rngTxt(int i) =>
+    Rng r = array.get(rgs, i)
+    string out = "-"
+    if not na(r) and r.alive
+        float span = math.abs(r.ext - r.base)
+        float cd = r.dir == 1 ? (r.ext - close) / span : (close - r.ext) / span
+        out := str.tostring(math.max(cd, 0), "#.00")
+    out
+
+if barstate.islast
+    f_clear()
+    if mkOk
+        int xr = last_bar_time + iExt * tfMs
+        f_drawRanges(xr)
+        f_drawGaps(xr)
+        f_drawWicks(xr)
+        f_drawSetups(xr)
+
+    Setup ps = na
+    int best = 0
+    if array.size(setups) > 0
+        for k = 0 to array.size(setups) - 1
+            Setup q = array.get(setups, k)
+            int rank = q.st >= 2 and q.st <= 4 ? q.st : q.st == 5 ? 1 : 0
+            if rank > 0 and rank >= best
+                best := rank
+                ps := q
+    int gapN = 0
+    if array.size(gaps) > 0
+        for k = 0 to array.size(gaps) - 1
+            Gap g = array.get(gaps, k)
+            if g.alive
+                gapN += 1
+    string stage = "WAIT"
+    color stageCol = color.gray
+    if not na(ps)
+        stage := ps.st == 2 ? "ARMED" : ps.st == 3 ? "LIMIT" : ps.st == 4 ? "IN TRADE" : f_resTxt(ps.res)
+        stage += ps.dir == 1 ? " L" : " S"
+        stageCol := ps.dir == 1 ? cLong : cShort
+    if not chart.is_standard
+        stage := "STANDARD CHART"
+        stageCol := cShort
+    else if not chartOk
+        stage := "CHART TOO HIGH"
+        stageCol := cShort
+    string setTxt = na(ps) ? "-" : (ps.dir == 1 ? "long " : "short ") + (ps.fibOk ? "fib " : "") + (ps.gapOk ? ps.gTf + (ps.gInv ? " IFVG" : " FVG") : "")
+    string cisdTxt = na(ps) ? "-" : f_px(ps.cisd)
+    string entTxt = na(ps) or na(ps.entry) ? "-" : f_px(ps.entry)
+    string stpTxt = na(ps) or na(ps.stop) ? "-" : f_px(ps.stop)
+    string drwTxt = na(ps) or na(ps.tp1) ? "-" : ps.n1 + " " + str.tostring(math.abs(ps.tp1 - ps.entry) / ps.risk, "#.#") + "R"
+    string lastMsg = array.get(msg, 1)
+    color lastCol = str.startswith(lastMsg, "TP") or str.startswith(lastMsg, "BE") ? color.green : lastMsg == "-" ? color.gray : color.red
+
+    if iPanel
+        if not na(pn)
+            table.delete(pn)
+        int rows = iCompact ? 4 : 10
+        pn := table.new(f_pos(iPanelPos), 2, rows, bgcolor = iPanelBg ? color.new(color.black, 90) : na)
+        color hd = color.new(color.black, 80)
+        color bg = color.new(color.black, 90)
+        color mu = color.new(color.gray, 10)
+        f_cell(pn, 0, 0, "NASDAQALE+", color.white, hd, text.align_left)
+        f_cell(pn, 1, 0, stage, stageCol, hd, text.align_right)
+        f_cell(pn, 0, 1, "RANGE L/S", mu, bg, text.align_left)
+        f_cell(pn, 1, 1, f_rngTxt(0) + " / " + f_rngTxt(1), color.white, bg, text.align_right)
+        if iCompact
+            f_cell(pn, 0, 2, "LAST", mu, bg, text.align_left)
+            f_cell(pn, 1, 2, lastMsg, lastCol, bg, text.align_right)
+            f_cell(pn, 0, 3, "BLOCK", mu, bg, text.align_left)
+            f_cell(pn, 1, 3, array.get(msg, 0), color.new(color.gray, 20), bg, text.align_right)
+        else
+            f_cell(pn, 0, 2, "GAPS", mu, bg, text.align_left)
+            f_cell(pn, 1, 2, str.tostring(gapN) + " live", color.white, bg, text.align_right)
+            f_cell(pn, 0, 3, "SETUP", mu, bg, text.align_left)
+            f_cell(pn, 1, 3, setTxt, color.white, bg, text.align_right)
+            f_cell(pn, 0, 4, "CISD", mu, bg, text.align_left)
+            f_cell(pn, 1, 4, cisdTxt, color.white, bg, text.align_right)
+            f_cell(pn, 0, 5, "ENTRY", mu, bg, text.align_left)
+            f_cell(pn, 1, 5, entTxt, color.white, bg, text.align_right)
+            f_cell(pn, 0, 6, "STOP", mu, bg, text.align_left)
+            f_cell(pn, 1, 6, stpTxt, color.white, bg, text.align_right)
+            f_cell(pn, 0, 7, "DRAW", mu, bg, text.align_left)
+            f_cell(pn, 1, 7, drwTxt, color.white, bg, text.align_right)
+            f_cell(pn, 0, 8, "LAST", mu, bg, text.align_left)
+            f_cell(pn, 1, 8, lastMsg, lastCol, bg, text.align_right)
+            f_cell(pn, 0, 9, "BLOCK", mu, bg, text.align_left)
+            f_cell(pn, 1, 9, array.get(msg, 0), color.new(color.gray, 20), bg, text.align_right)
+
+alertcondition(longSig, title = "NasdaqAle Model+ — Long", message = "CISDOT+ long entry on {{ticker}} {{interval}}")
+alertcondition(shortSig, title = "NasdaqAle Model+ — Short", message = "CISDOT- short entry on {{ticker}} {{interval}}")

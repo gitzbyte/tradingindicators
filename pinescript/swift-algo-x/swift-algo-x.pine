@@ -1,0 +1,301 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("Swift Algo X", shorttitle = "SAX | @arleay", overlay = true, max_boxes_count = 200, max_lines_count = 300, max_labels_count = 300)
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+string sens = input.string("240", "Indicator sensitivity", options = ["1", "5", "15", "30", "60", "240", "1D"])
+float mult = input.float(2, "Algorithm multiplier", minval = 0.1, step = 0.1)
+int period = input.int(14, "Algorithm period", minval = 1, maxval = 100)
+float rr = input.float(1, "Risk reward ratio", minval = 0.1, step = 0.1)
+int trendLen = input.int(300, "Trend EMA period", minval = 2, maxval = 2000)
+bool emaFilter = input.bool(true, "EMA trend filter")
+float maxSl = input.float(1, "Max SL size (%)", minval = 0.01, step = 0.1)
+bool slFilter = input.bool(false, "Enable max SL filter")
+bool trendPanel = input.bool(true, "Show trend dashboard")
+bool optPanel = input.bool(true, "Show backtest dashboard")
+string trendSize = input.string("Small", "Trend dashboard size", options = ["Tiny", "Small", "Normal", "Large"])
+string optSize = input.string("Small", "Backtest dashboard size", options = ["Small", "Normal", "Large"])
+int bars = input.int(5000, "Calculated bars", minval = 500, maxval = 10000)
+int structure = input.int(10, "Stop structure lookback", minval = 2, maxval = 100)
+int visible = input.int(40, "Visible trade history", minval = 1, maxval = 90)
+bool showZones = input.bool(true, "Show risk and reward zones")
+bool showLabels = input.bool(true, "Show trade labels")
+bool showPrices = input.bool(true, "Show active prices on scale")
+bool showEma = input.bool(true, "Show trend EMA")
+color bull = #4CAF50
+color bear = #FF5252
+color entryColor = #2962FF
+color resultColor = #9C27B0
+color panelBg = #151925
+f_size(string s) => s == "Tiny" ? size.tiny : s == "Large" ? size.large : s == "Normal" ? size.normal : size.small
+
+type Run
+    float upper = na
+    float lower = na
+    int regime = 0
+    int side = 0
+    float entry = na
+    float stop = na
+    float target = na
+    int wins = 0
+    int done = 0
+
+type Art
+    line entryLine
+    line stopLine
+    line targetLine
+    box riskBox
+    box rewardBox
+    label signalTag
+    label exitTag = na
+
+float v = nz(volume)
+float volSum = math.sum(v, 10)
+float signedRange = close > open ? high - low : close < open ? low - high : 0.0
+float pressure = volSum > 0 ? math.sum(v * signedRange, 10) / volSum : na
+float spread = ta.ema(pressure, 5) - ta.ema(pressure, 13)
+float sigma = ta.stdev(spread, 20)
+float driftAtr = ta.atr(14)
+float drift = not na(sigma) and sigma > 0 ? spread / sigma * driftAtr : 0.0
+float center = ta.ema((drift >= 0 ? high : low) + drift, 5)
+float ema = ta.ema(close, trendLen)
+int chartSeconds = timeframe.in_seconds()
+int sensSeconds = timeframe.in_seconds(sens)
+int refLen = math.max(2, math.min(3000, int(math.round(20.0 * sensSeconds / math.max(1, chartSeconds)))))
+float ref = ta.ema(close, refLen)
+float swingLow = ta.lowest(low, structure)
+float swingHigh = ta.highest(high, structure)
+bool valid = chart.is_standard and not na(chartSeconds) and sensSeconds > chartSeconds
+bool go = valid and barstate.isconfirmed and bar_index >= last_bar_index - bars + 1 and volSum > 0 and not na(center) and not na(ref) and not na(sigma)
+bool buyGate = close > ref and (not emaFilter or close > ema)
+bool sellGate = close < ref and (not emaFilter or close < ema)
+
+f_tick(Run r, float atr, float factor) =>
+    int signal = 0
+    int result = 0
+    if not na(atr) and atr > 0
+        if r.side != 0
+            bool stopped = r.side == 1 ? low <= r.stop : high >= r.stop
+            bool reached = r.side == 1 ? high >= r.target : low <= r.target
+            if stopped or reached
+                result := stopped ? -r.side * 2 : r.side
+                r.done += 1
+                r.wins += stopped ? 0 : 1
+                r.side := 0
+        float u = center + atr * factor
+        float l = center - atr * factor
+        int prev = r.regime
+        if prev == 0
+            r.regime := close >= center ? 1 : -1
+        else if prev == -1 and close > r.upper
+            r.regime := 1
+        else if prev == 1 and close < r.lower
+            r.regime := -1
+        r.upper := prev == -1 and r.regime == -1 ? math.min(r.upper, u) : u
+        r.lower := prev == 1 and r.regime == 1 ? math.max(r.lower, l) : l
+        if prev != 0 and prev != r.regime and r.side == 0 and result == 0 and (r.regime == 1 ? buyGate : sellGate)
+            float stop = r.regime == 1 ? swingLow : swingHigh
+            float risk = math.abs(close - stop)
+            if risk >= syminfo.mintick and (not slFilter or risk / math.abs(close) * 100 <= maxSl)
+                signal := r.regime
+                r.side := signal
+                r.entry := close
+                r.stop := stop
+                r.target := math.round_to_mintick(close + signal * risk * rr)
+    [signal, result]
+
+f_new_art(Run r, int signal) =>
+    line e = line.new(bar_index, r.entry, bar_index + 1, r.entry, color = entryColor)
+    line s = line.new(bar_index, r.stop, bar_index + 1, r.stop, color = bear)
+    line t = line.new(bar_index, r.target, bar_index + 1, r.target, color = bull)
+    box risk = showZones ? box.new(bar_index, math.max(r.entry, r.stop), bar_index + 1, math.min(r.entry, r.stop), border_color = na, bgcolor = color.new(bear, 88)) : na
+    box reward = showZones ? box.new(bar_index, math.max(r.entry, r.target), bar_index + 1, math.min(r.entry, r.target), border_color = na, bgcolor = color.new(bull, 88)) : na
+    label tag = showLabels ? label.new(bar_index, signal == 1 ? low : high, signal == 1 ? "Buy" : "Sell", style = signal == 1 ? label.style_label_up : label.style_label_down, color = signal == 1 ? bull : bear, textcolor = color.white, size = size.small, tooltip = CR) : na
+    Art.new(e, s, t, risk, reward, tag)
+
+f_finish(Art a, Run r, int result) =>
+    line.set_x2(a.entryLine, bar_index)
+    line.set_x2(a.stopLine, bar_index)
+    line.set_x2(a.targetLine, bar_index)
+    if not na(a.riskBox)
+        box.set_right(a.riskBox, bar_index)
+        box.set_right(a.rewardBox, bar_index)
+    if result != 0 and showLabels
+        bool win = math.abs(result) == 1
+        bool longTrade = win ? result == 1 : result == -2
+        a.exitTag := label.new(bar_index, win ? r.target : r.stop, (longTrade ? "Long " : "Short ") + (win ? "TP" : "SL"), style = (longTrade == win) ? label.style_label_down : label.style_label_up, color = resultColor, textcolor = color.white, size = size.small)
+    0
+
+f_delete(Art a) =>
+    line.delete(a.entryLine)
+    line.delete(a.stopLine)
+    line.delete(a.targetLine)
+    box.delete(a.riskBox)
+    box.delete(a.rewardBox)
+    label.delete(a.signalTag)
+    label.delete(a.exitTag)
+    0
+
+var Run current = Run.new()
+var array<Run> grid = array.new<Run>()
+var array<Art> trades = array.new<Art>()
+var Art active = na
+float currentAtr = ta.atr(period)
+var array<int> gridPeriods = array.from(1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 18, 21)
+array<float> at = array.from(ta.atr(1), ta.atr(2), ta.atr(3), ta.atr(4), ta.atr(5), ta.atr(6), ta.atr(8), ta.atr(10), ta.atr(12), ta.atr(14), ta.atr(18), ta.atr(21))
+if barstate.isfirst and optPanel
+    for i = 0 to 143
+        grid.push(Run.new())
+int fired = 0
+int ended = 0
+if go
+    [signal, result] = f_tick(current, currentAtr, mult)
+    fired := signal
+    ended := result
+    if not na(active)
+        f_finish(active, current, result)
+        if result != 0
+            active := na
+    if signal != 0
+        active := f_new_art(current, signal)
+        trades.push(active)
+        if trades.size() > visible
+            f_delete(trades.shift())
+    if optPanel
+        for [i, row] in grid
+            int p = i % 12
+            float m = math.floor(i / 12) + 1
+            [simSignal, simResult] = f_tick(row, at.get(p), m)
+plot(showEma ? ema : na, "Trend EMA", color = ema >= ema[1] ? #00E676 : bear, linewidth = 3)
+plot(showPrices and current.side != 0 ? current.entry : na, "Entry", color = entryColor, display = display.price_scale)
+plot(showPrices and current.side != 0 ? current.stop : na, "Stop Loss", color = bear, display = display.price_scale)
+plot(showPrices and current.side != 0 ? current.target : na, "Take Profit", color = bull, display = display.price_scale)
+alertcondition(fired == 1, "Buy", "Momentum Buy {{ticker}} {{interval}} · " + CR)
+alertcondition(fired == -1, "Sell", "Momentum Sell {{ticker}} {{interval}} · " + CR)
+alertcondition(math.abs(ended) == 1, "Take Profit", "Momentum TP {{ticker}} {{interval}} · " + CR)
+alertcondition(math.abs(ended) == 2, "Stop Loss", "Momentum SL {{ticker}} {{interval}} · " + CR)
+
+f_metrics(int offset) =>
+    float fast = ta.ema(close, 20)
+    float slow = ta.ema(close, 50)
+    float longEma = ta.ema(close, 100)
+    float a = ta.atr(14)
+    float slope = a > 0 ? math.abs(longEma - longEma[5]) / (5 * a) : na
+    int direction = fast > slow ? 1 : fast < slow ? -1 : 0
+    float angle = math.atan(slope) * 180 / math.pi
+    [direction[offset], angle[offset]]
+
+f_lower() =>
+    [d, a] = f_metrics(0)
+    [d, a, time_close]
+
+f_tf(simple string tf) =>
+    int direction = 0
+    float angle = na
+    int seconds = timeframe.in_seconds(tf)
+    if trendPanel and chart.is_standard
+        if seconds > chartSeconds
+            [d, a] = request.security(syminfo.tickerid, tf, f_metrics(1), lookahead = barmerge.lookahead_on)
+            direction := d
+            angle := a
+        else if seconds == chartSeconds
+            [d, a] = f_metrics(0)
+            direction := barstate.isconfirmed ? d : d[1]
+            angle := barstate.isconfirmed ? a : a[1]
+        else
+            [directions, angles, ends] = request.security_lower_tf(syminfo.tickerid, tf, f_lower())
+            if directions.size() > 0
+                int j = directions.size() - 1
+                int cutoff = barstate.isrealtime ? math.min(timenow, time_close) : time_close
+                if ends.get(j) > cutoff
+                    j -= 1
+                if j >= 0
+                    direction := directions.get(j)
+                    angle := angles.get(j)
+    [direction, angle]
+
+[d1, a1] = f_tf("1")
+[d5, a5] = f_tf("5")
+[d15, a15] = f_tf("15")
+[d30, a30] = f_tf("30")
+[d60, a60] = f_tf("60")
+[d240, a240] = f_tf("240")
+[dd, ad] = f_tf("1D")
+[dw, aw] = f_tf("1W")
+
+f_cell(table t, int x, int y, string value, color bg, string sz, string tip = "") =>
+    table.cell(t, x, y, value, bgcolor = bg, text_color = color.white, text_size = f_size(sz), tooltip = tip)
+    0
+
+f_wr(Run r) => r.done > 0 ? 100.0 * r.wins / r.done : na
+f_pct(float rate, int n) => na(rate) ? "—" : str.tostring(rate, "#.##") + "% · " + str.tostring(n)
+
+var table trends = table.new(position.bottom_right, 4, 10, frame_color = #4834D4, frame_width = 1)
+var table opt = table.new(position.top_right, 2, 7, frame_color = #4834D4, frame_width = 1)
+if barstate.islast
+    if optPanel
+        float best = na
+        int bestIndex = na
+        int bestN = 0
+        for [i, row] in grid
+            float rate = f_wr(row)
+            if not na(rate) and (na(best) or rate > best or (rate == best and row.done > bestN))
+                best := rate
+                bestIndex := i
+                bestN := row.done
+        f_cell(opt, 0, 0, "Backtesting" + MARK, panelBg, optSize)
+        f_cell(opt, 1, 0, "Win % · trades", panelBg, optSize)
+        f_cell(opt, 0, 1, "Current setting", panelBg, optSize)
+        f_cell(opt, 1, 1, f_pct(f_wr(current), current.done), panelBg, optSize)
+        f_cell(opt, 0, 2, "Best historical", panelBg, optSize)
+        f_cell(opt, 1, 2, f_pct(best, bestN), panelBg, optSize)
+        f_cell(opt, 0, 3, "Multiplier", panelBg, optSize)
+        f_cell(opt, 1, 3, na(bestIndex) ? "—" : str.tostring(int(bestIndex / 12) + 1), panelBg, optSize)
+        f_cell(opt, 0, 4, "Period", panelBg, optSize)
+        f_cell(opt, 1, 4, na(bestIndex) ? "—" : str.tostring(gridPeriods.get(bestIndex % 12)), panelBg, optSize)
+        f_cell(opt, 0, 5, "Sample", panelBg, optSize)
+        f_cell(opt, 1, 5, "In-sample · 144", panelBg, optSize)
+        f_cell(opt, 0, 6, "Credit", panelBg, optSize, CR)
+        f_cell(opt, 1, 6, "free · " + HANDLE + " on X", panelBg, optSize, CR)
+    if trendPanel
+        array<int> dirs = array.from(d1, d5, d15, d30, d60, d240, dd, dw)
+        array<float> angles = array.from(a1, a5, a15, a30, a60, a240, ad, aw)
+        array<string> names = array.from("1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W")
+        int ups = 0
+        int downs = 0
+        int ranges = 0
+        int used = 0
+        float angleSum = 0
+        f_cell(trends, 0, 0, "Timeframe", panelBg, trendSize)
+        f_cell(trends, 1, 0, "Trend", panelBg, trendSize)
+        f_cell(trends, 2, 0, "Strength", panelBg, trendSize)
+        f_cell(trends, 3, 0, "Ranging", panelBg, trendSize)
+        for i = 0 to 7
+            int d = dirs.get(i)
+            float a = angles.get(i)
+            bool known = not na(a)
+            bool ranging = known and a < 5
+            if known
+                ups += d == 1 ? 1 : 0
+                downs += d == -1 ? 1 : 0
+                ranges += ranging ? 1 : 0
+                used += 1
+                angleSum += a
+            f_cell(trends, 0, i + 1, names.get(i), panelBg, trendSize)
+            f_cell(trends, 1, i + 1, not known ? "—" : d == 1 ? "Up" : d == -1 ? "Down" : "Flat", not known or d == 0 ? panelBg : d == 1 ? bull : bear, trendSize)
+            f_cell(trends, 2, i + 1, not known ? "—" : a >= 8 ? "High" : a >= 3 ? "Medium" : "Low", panelBg, trendSize)
+            f_cell(trends, 3, i + 1, not known ? "—" : ranging ? "●" : "○", ranging ? color.new(bull, 45) : panelBg, trendSize)
+        float mean = used > 0 ? angleSum / used : na
+        f_cell(trends, 0, 9, "Overall", panelBg, trendSize)
+        f_cell(trends, 1, 9, str.tostring(ups) + "↑ / " + str.tostring(downs) + "↓", ups == downs ? panelBg : ups > downs ? bull : bear, trendSize)
+        f_cell(trends, 2, 9, na(mean) ? "—" : mean >= 8 ? "High" : mean >= 3 ? "Medium" : "Low", panelBg, trendSize)
+        f_cell(trends, 3, 9, str.tostring(ranges) + "/" + str.tostring(used), panelBg, trendSize)
+var table status = table.new(position.top_center, 1, 1)
+if barstate.islast
+    string notice = not chart.is_standard ? "Use standard candles" : not valid ? "Set sensitivity above chart timeframe" : na(volSum) or volSum <= 0 ? "Waiting for volume data" : ""
+    if notice != ""
+        f_cell(status, 0, 0, notice, panelBg, "Small")
+    else
+        table.clear(status, 0, 0)

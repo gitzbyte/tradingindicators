@@ -1,0 +1,475 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("Quarter Sequence Stacks+ | @arleay", "QS Stacks+", overlay = false, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+const string TZ = "America/New_York"
+const string CLOCK = "Quarter clock"
+const string SSMT = "SSMT"
+const string ROWS = "Quarter rows"
+const string TIERS = "SSMT tiers"
+const string PRICE = "Price context"
+const string COLORS = "Clock colors"
+const int MONTH = 1
+const int WEEK = 2
+const int DAY = 3
+const int M90 = 4
+const int MICRO = 5
+const int NANO = 6
+bool fridayAsQ4 = input.bool(true, "Friday as Q4", group = CLOCK)
+int blockLimit = input.int(55, "Blocks per row", minval = 8, maxval = 70, group = CLOCK)
+bool showTriplets = input.bool(true, "Sequence text", group = CLOCK)
+bool showRoots = input.bool(true, "Highlight 3, 6 and 9", group = CLOCK)
+bool showNames = input.bool(true, "Row names", group = CLOCK)
+bool rowNano = input.bool(true, "Nano", group = ROWS)
+bool rowMicro = input.bool(true, "Micro", group = ROWS)
+bool row90 = input.bool(true, "90m", group = ROWS)
+bool rowDaily = input.bool(true, "Daily", group = ROWS)
+bool rowWeekly = input.bool(true, "Weekly", group = ROWS)
+bool rowMonthly = input.bool(true, "Monthly", group = ROWS)
+color q1 = input.color(#454A52, "Q1", group = COLORS)
+color q2 = input.color(#E54F5E, "Q2", group = COLORS)
+color q3 = input.color(#60AE64, "Q3", group = COLORS)
+color q4 = input.color(#4677E5, "Q4", group = COLORS)
+bool autoPeers = input.bool(true, "Match index peers automatically", group = SSMT)
+string manualA = input.symbol("CME_MINI:ES1!", "Peer A", group = SSMT)
+string manualB = input.symbol("CBOT_MINI:YM1!", "Peer B", group = SSMT)
+bool showSmt = input.bool(true, "Divergence lines and tags", group = SSMT)
+bool showStages = input.bool(true, "Stage markers", group = SSMT)
+bool smtNano = input.bool(false, "Nano", group = TIERS)
+bool smtMicro = input.bool(true, "Micro", group = TIERS)
+bool smt90 = input.bool(true, "90m", group = TIERS)
+bool smtDaily = input.bool(true, "Daily", group = TIERS)
+int minStages = input.int(1, "Minimum aligned tiers", minval = 1, maxval = 4, group = SSMT)
+int swingTolerance = input.int(2, "Stage swing tolerance (bars)", minval = 0, maxval = 12, group = SSMT)
+int historyLimit = input.int(70, "Divergences retained", minval = 5, maxval = 140, group = SSMT)
+color bull = input.color(#147D69, "Bullish", group = SSMT)
+color bear = input.color(#B93847, "Bearish", group = SSMT)
+bool showOpen = input.bool(true, "True 90m open", group = PRICE)
+bool showStackNote = input.bool(true, "Triple sequence tag", group = PRICE)
+bool showLiquidity = input.bool(false, "Prior 90m high and low", group = PRICE)
+
+f_rowEnabled(int idx) =>
+    idx == NANO ? rowNano : idx == MICRO ? rowMicro : idx == M90 ? row90 : idx == DAY ? rowDaily : idx == WEEK ? rowWeekly : rowMonthly
+
+f_smtEnabled(int idx) =>
+    idx == NANO ? smtNano : idx == MICRO ? smtMicro : idx == M90 ? smt90 : idx == DAY and smtDaily
+
+int rowCount = (rowNano ? 1 : 0) + (rowMicro ? 1 : 0) + (row90 ? 1 : 0) + (rowDaily ? 1 : 0) + (rowWeekly ? 1 : 0) + (rowMonthly ? 1 : 0)
+float rowHeight = 96.0 / math.max(1, rowCount)
+
+f_name(int idx) =>
+    idx == MONTH ? "Monthly" : idx == WEEK ? "Weekly" : idx == DAY ? "Daily" : idx == M90 ? "90M" : idx == MICRO ? "Micro" : "Nano"
+
+f_color(int phase) =>
+    phase == 1 ? q1 : phase == 2 ? q2 : phase == 3 ? q3 : q4
+
+f_monday(int yr, int mo) =>
+    int first = timestamp(TZ, yr, mo, 1, 12, 0)
+    int delta = (dayofweek.monday - dayofweek(first, TZ) + 7) % 7
+    timestamp(TZ, yr, mo, 1 + delta, 12, 0)
+
+f_dateOffset(int dateStamp, int days, int hh, int mi) =>
+    timestamp(TZ, year(dateStamp, TZ), month(dateStamp, TZ), dayofmonth(dateStamp, TZ) + days, hh, mi)
+
+f_wall(int stamp, int wallMillis) =>
+    int totalSeconds = int(math.floor(wallMillis / 1000.0))
+    timestamp(TZ, year(stamp, TZ), month(stamp, TZ), dayofmonth(stamp, TZ), int(math.floor(totalSeconds / 3600.0)), int(math.floor(totalSeconds % 3600 / 60.0)), totalSeconds % 60) + wallMillis % 1000
+
+f_bounds(int stamp, int idx) =>
+    int tradeDate = f_dateOffset(stamp, hour(stamp, TZ) >= 18 ? 1 : 0, 12, 0)
+    int yy = year(tradeDate, TZ)
+    int mm = month(tradeDate, TZ)
+    int slotStart = na
+    int slotEnd = na
+    int cycleStart = na
+    int trueTime = na
+    int phase = 0
+    if idx == 0
+        int calendarYear = year(stamp, TZ)
+        int calendarMonth = month(stamp, TZ)
+        int quarterMonth = int(math.floor((calendarMonth - 1) / 3.0)) * 3 + 1
+        phase := int(math.floor((calendarMonth - 1) / 3.0)) + 1
+        slotStart := timestamp(TZ, calendarYear, quarterMonth, 1, 0, 0)
+        slotEnd := timestamp(TZ, calendarYear, quarterMonth + 3, 1, 0, 0)
+        cycleStart := timestamp(TZ, calendarYear, 1, 1, 0, 0)
+        trueTime := timestamp(TZ, calendarYear, 4, 1, 0, 0)
+    else if idx == 1
+        int anchorDate = f_monday(yy, mm)
+        if tradeDate < anchorDate
+            int previousMonth = timestamp(TZ, yy, mm - 1, 15, 12, 0)
+            anchorDate := f_monday(year(previousMonth, TZ), month(previousMonth, TZ))
+        int nextMonth = timestamp(TZ, year(anchorDate, TZ), month(anchorDate, TZ) + 1, 15, 12, 0)
+        int nextAnchor = f_monday(year(nextMonth, TZ), month(nextMonth, TZ))
+        int weekNumber = int(math.floor((tradeDate - anchorDate + 43200000) / 604800000.0))
+        phase := math.min(4, weekNumber + 1)
+        slotStart := f_dateOffset(anchorDate, (phase - 1) * 7 - 1, 18, 0)
+        slotEnd := phase == 4 ? f_dateOffset(nextAnchor, -1, 18, 0) : f_dateOffset(anchorDate, phase * 7 - 1, 18, 0)
+        cycleStart := f_dateOffset(anchorDate, -1, 18, 0)
+        trueTime := f_dateOffset(anchorDate, 6, 18, 0)
+    else if idx == 2
+        int dow = dayofweek(tradeDate, TZ)
+        int sinceMonday = (dow - dayofweek.monday + 7) % 7
+        int monday = f_dateOffset(tradeDate, -sinceMonday, 12, 0)
+        cycleStart := f_dateOffset(monday, -1, 18, 0)
+        trueTime := f_dateOffset(monday, 0, 18, 0)
+        phase := sinceMonday <= 3 ? sinceMonday + 1 : sinceMonday == 4 and fridayAsQ4 ? 4 : 0
+        slotStart := phase > 0 ? f_dateOffset(monday, phase - 2, 18, 0) : f_dateOffset(tradeDate, -1, 18, 0)
+        slotEnd := phase == 4 and fridayAsQ4 ? f_dateOffset(monday, 4, 18, 0) : f_dateOffset(tradeDate, 0, 18, 0)
+    else
+        int span = idx == 3 ? 21600000 : idx == 4 ? 5400000 : idx == 5 ? 1350000 : 337500
+        int wallMs = hour(stamp, TZ) * 3600000 + minute(stamp, TZ) * 60000 + second(stamp, TZ) * 1000 + stamp % 1000
+        int offset = int(math.floor(wallMs / float(span))) * span
+        slotStart := f_wall(stamp, offset)
+        slotEnd := f_wall(stamp, offset + span)
+        if idx == 3
+            cycleStart := f_dateOffset(tradeDate, -1, 18, 0)
+            trueTime := f_dateOffset(tradeDate, 0, 0, 0)
+            phase := int(math.floor(((hour(stamp, TZ) + 6) % 24) / 6.0)) + 1
+        else
+            int cycleSpan = span * 4
+            int cycleOffset = int(math.floor(wallMs / float(cycleSpan))) * cycleSpan
+            cycleStart := f_wall(stamp, cycleOffset)
+            trueTime := f_wall(stamp, cycleOffset + span)
+            phase := int(math.floor((wallMs % cycleSpan) / float(span))) + 1
+    [slotStart, slotEnd, cycleStart, trueTime, phase]
+
+f_seq(int stamp, int idx) =>
+    [sa, ea, ca, ta, qa] = f_bounds(stamp, math.max(0, idx - 2))
+    [sb, eb, cb, tb, qb] = f_bounds(stamp, math.max(0, idx - 1))
+    [sc, ec, cc, tc, qc] = f_bounds(stamp, idx)
+    idx >= 2 ? str.tostring(qa) + "-" + str.tostring(qb) + "-" + str.tostring(qc) : "Q" + str.tostring(qc)
+
+f_root(int stamp, int idx) =>
+    [sa, ea, ca, ta, qa] = f_bounds(stamp, math.max(0, idx - 2))
+    [sb, eb, cb, tb, qb] = f_bounds(stamp, math.max(0, idx - 1))
+    [sc, ec, cc, tc, qc] = f_bounds(stamp, idx)
+    idx >= 2 and qa > 0 and qb > 0 and qc > 0 ? 1 + (qa + qb + qc - 1) % 9 : 0
+
+f_mark(int stamp, int idx) =>
+    int root = f_root(stamp, idx)
+    bool selected = root == 3 or root == 6 or root == 9
+    string mark = selected ? str.tostring(root) : ""
+    if selected and idx > MONTH
+        for parent = idx - 1 to MONTH
+            if f_root(stamp, parent) != root or str.length(mark) == 3
+                break
+            mark += str.tostring(root)
+    mark
+
+type Ink
+    line segment
+    label tag
+
+method erase(Ink item) =>
+    if not na(item.segment)
+        line.delete(item.segment)
+        item.segment := na
+    if not na(item.tag)
+        label.delete(item.tag)
+        item.tag := na
+    true
+
+type Cycle
+    int left
+    bool seeded = false
+    bool prevReady = false
+    float hi
+    float lo
+    int hiAt
+    int loAt
+    float aHi
+    float aLo
+    float bHi
+    float bLo
+    float ph
+    float pl
+    int phAt
+    int plAt
+    float paHi
+    float paLo
+    float pbHi
+    float pbLo
+    string up = ""
+    string dn = ""
+    Ink bullInk
+    Ink bearInk
+
+type Lane
+    int left
+    int finish
+    box live
+    label name
+    array<box> boxes
+
+var array<Cycle> cycles = array.new<Cycle>()
+var array<Lane> lanes = array.new<Lane>()
+var array<Ink> smtHistory = array.new<Ink>()
+var array<Ink> stageHistory = array.new<Ink>()
+
+if barstate.isfirst
+    for idx = MONTH to NANO
+        cycles.push(Cycle.new(bullInk = Ink.new(), bearInk = Ink.new()))
+        lanes.push(Lane.new(boxes = array.new<box>()))
+
+f_keep(array<Ink> history, Ink item, int limit) =>
+    if not na(item.segment) or not na(item.tag)
+        history.push(item)
+        if history.size() > limit
+            Ink oldest = history.shift()
+            oldest.erase()
+    true
+
+string rt = syminfo.root
+bool microAsset = rt == "MNQ" or rt == "MES" or rt == "MYM"
+bool chartEs = rt == "ES" or rt == "MES"
+bool chartYm = rt == "YM" or rt == "MYM"
+string autoA = chartEs ? (microAsset ? "CME_MINI:MNQ1!" : "CME_MINI:NQ1!") : (microAsset ? "CME_MINI:MES1!" : "CME_MINI:ES1!")
+string autoB = chartYm ? (microAsset ? "CME_MINI:MNQ1!" : "CME_MINI:NQ1!") : (microAsset ? "CBOT_MINI:MYM1!" : "CBOT_MINI:YM1!")
+string peerA = autoPeers ? autoA : manualA
+string peerB = autoPeers ? autoB : manualB
+[at, ah, al] = request.security(peerA, timeframe.period, [time, high, low], gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true)
+[bt, bh, bl] = request.security(peerB, timeframe.period, [time, high, low], gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true)
+string chartTicker = ticker.standard(syminfo.tickerid)
+bool validA = at == time and not na(ah) and peerA != chartTicker
+bool validB = bt == time and not na(bh) and peerB != chartTicker and peerA != peerB
+int chartMs = int(timeframe.in_seconds() * 1000)
+bool clockOk = chart.is_standard and timeframe.isintraday and not na(chartMs)
+bool drawSmtLayer = clockOk and (showSmt or showStages)
+
+f_symbol(string id) =>
+    array<string> parts = str.split(id, ":")
+    parts.last()
+
+f_join(string a, string b) => a == "" ? b : b == "" ? a : a + " + " + b
+
+method updateLane(Lane lane, int idx, int slot, int start, int finish, int phase) =>
+    float top = slot * rowHeight
+    float bottom = top - rowHeight * 0.90625
+    if na(lane.left) or lane.left != start
+        if not na(lane.live)
+            box.set_right(lane.live, math.min(lane.finish, start))
+        lane.left := start
+        lane.finish := finish
+        string digits = showRoots ? f_mark(start, idx) : ""
+        string caption = not showTriplets ? "" : digits != "" ? digits : f_seq(start, idx)
+        color ink = phase == 0 ? color.gray : f_color(phase)
+        color bg = color.new(ink, digits == "" ? 73 : 10)
+        lane.live := box.new(start, top, math.min(time_close, finish), bottom, xloc = xloc.bar_time, bgcolor = bg, border_color = color.new(#6C7380, 35), text = caption, text_color = digits == "" ? #59616B : color.white, text_size = size.tiny, text_font_family = font.family_monospace)
+        lane.boxes.push(lane.live)
+        if lane.boxes.size() > blockLimit
+            box.delete(lane.boxes.shift())
+    else
+        box.set_right(lane.live, math.min(time_close, finish))
+    if barstate.islast and showNames and lane.boxes.size() > 0
+        int x = math.max(box.get_left(lane.boxes.first()), chart.left_visible_bar_time)
+        if na(lane.name)
+            lane.name := label.new(x, (top + bottom) / 2, f_name(idx), xloc = xloc.bar_time, style = label.style_label_left, color = #FFFFFF00, textcolor = chart.fg_color, size = size.tiny, text_font_family = font.family_monospace)
+        else
+            label.set_x(lane.name, x)
+    true
+
+method tick(Cycle cycle, int start, bool phaseOn) =>
+    if na(cycle.left) or start != cycle.left
+        cycle.prevReady := cycle.seeded
+        cycle.seeded := not na(cycle.left) or start == time
+        cycle.left := start
+        cycle.ph := cycle.hi
+        cycle.pl := cycle.lo
+        cycle.phAt := cycle.hiAt
+        cycle.plAt := cycle.loAt
+        cycle.paHi := cycle.aHi
+        cycle.paLo := cycle.aLo
+        cycle.pbHi := cycle.bHi
+        cycle.pbLo := cycle.bLo
+        cycle.hi := na
+        cycle.lo := na
+        cycle.aHi := na
+        cycle.aLo := na
+        cycle.bHi := na
+        cycle.bLo := na
+        f_keep(smtHistory, cycle.bullInk, historyLimit)
+        f_keep(smtHistory, cycle.bearInk, historyLimit)
+        cycle.bullInk := Ink.new()
+        cycle.bearInk := Ink.new()
+    if phaseOn
+        if na(cycle.hi) or high > cycle.hi
+            cycle.hi := high
+            cycle.hiAt := time
+        if na(cycle.lo) or low < cycle.lo
+            cycle.lo := low
+            cycle.loAt := time
+        if validA
+            cycle.aHi := na(cycle.aHi) ? ah : math.max(ah, cycle.aHi)
+            cycle.aLo := na(cycle.aLo) ? al : math.min(al, cycle.aLo)
+        if validB
+            cycle.bHi := na(cycle.bHi) ? bh : math.max(bh, cycle.bHi)
+            cycle.bLo := na(cycle.bLo) ? bl : math.min(bl, cycle.bLo)
+    true
+
+method divergence(Cycle cycle, bool isBull) =>
+    string a = ""
+    string b = ""
+    if cycle.prevReady and not na(cycle.ph) and not na(cycle.hi)
+        bool chartTook = isBull ? cycle.lo < cycle.pl : cycle.hi > cycle.ph
+        if validA and not na(cycle.paHi) and not na(cycle.aHi)
+            bool peerTook = isBull ? cycle.aLo < cycle.paLo : cycle.aHi > cycle.paHi
+            a := chartTook != peerTook ? f_symbol(peerA) : ""
+        if validB and not na(cycle.pbHi) and not na(cycle.bHi)
+            bool peerTook = isBull ? cycle.bLo < cycle.pbLo : cycle.bHi > cycle.pbHi
+            b := chartTook != peerTook ? f_symbol(peerB) : ""
+    f_join(a, b)
+
+method paint(Cycle cycle, int idx, bool isBull, string peers) =>
+    Ink item = isBull ? cycle.bullInk : cycle.bearInk
+    if peers == ""
+        item.erase()
+    else
+        bool major = idx <= M90
+        color col = major ? (isBull ? bull : bear) : color.new(#646B74, 17)
+        int x1 = isBull ? cycle.plAt : cycle.phAt
+        int x2 = isBull ? cycle.loAt : cycle.hiAt
+        float p1 = isBull ? cycle.pl : cycle.ph
+        float p2 = isBull ? cycle.lo : cycle.hi
+        int labelX = x1 + int((x2 - x1) / 2)
+        float labelY = (p1 + p2) / 2
+        string caption = (idx == M90 ? "90m" : f_name(idx)) + "  " + peers
+        string digits = showRoots ? f_mark(x2, idx) : ""
+        caption += digits == "" ? "" : "\n" + digits
+        if na(item.segment)
+            item.segment := line.new(x1, p1, x2, p2, xloc = xloc.bar_time, color = col, style = major ? line.style_solid : line.style_dotted, force_overlay = true)
+            item.tag := label.new(labelX, labelY, caption, xloc = xloc.bar_time, style = isBull ? label.style_label_up : label.style_label_down, color = #FFFFFF00, textcolor = col, size = size.tiny, text_font_family = font.family_monospace, tooltip = "Adjacent quarter extremes disagree across the chart and the named peers.", force_overlay = true)
+        else
+            line.set_xy1(item.segment, x1, p1)
+            line.set_xy2(item.segment, x2, p2)
+            label.set_xy(item.tag, labelX, labelY)
+            label.set_text(item.tag, caption)
+    true
+
+f_peerCaption(string name) =>
+    str.endswith(name, "1!") or str.endswith(name, "2!") ? str.substring(name, 0, str.length(name) - 2) : name
+
+f_stage(bool isBull) =>
+    int anchor = na
+    for idx = DAY to NANO
+        Cycle cycle = cycles.get(idx - MONTH)
+        if (isBull ? cycle.up : cycle.dn) != ""
+            int stamp = isBull ? cycle.loAt : cycle.hiAt
+            anchor := na(anchor) ? stamp : math.max(stamp, anchor)
+    string names = ""
+    string symbolA = f_symbol(peerA)
+    string symbolB = f_symbol(peerB)
+    bool hasA = false
+    bool hasB = false
+    int count = 0
+    if not na(anchor)
+        for idx = NANO to DAY
+            Cycle cycle = cycles.get(idx - MONTH)
+            int stamp = isBull ? cycle.loAt : cycle.hiAt
+            string tierPeers = isBull ? cycle.up : cycle.dn
+            if tierPeers != "" and math.abs(stamp - anchor) <= swingTolerance * chartMs
+                array<string> matchedPeers = str.split(tierPeers, " + ")
+                hasA := hasA or matchedPeers.includes(symbolA)
+                hasB := hasB or matchedPeers.includes(symbolB)
+                string tier = idx == MICRO ? "Mic" : idx == M90 ? "90m" : f_name(idx)
+                names += (names == "" ? "" : "+") + tier
+                count += 1
+    string peers = hasA and hasB ? f_peerCaption(symbolA) + " | " + f_peerCaption(symbolB) : hasA ? f_peerCaption(symbolA) : f_peerCaption(symbolB)
+    [anchor, names, count, peers]
+
+f_stagePaint(bool isBull, string names, int count, string peers) =>
+    float y = isBull ? low : high
+    color col = isBull ? bull : bear
+    int edge = time + chartMs * 6
+    line ln = line.new(time, y, edge, y, xloc = xloc.bar_time, color = col, style = count >= 2 ? line.style_solid : line.style_dashed, force_overlay = true)
+    label lb = label.new(edge, y, names + (isBull ? " ▲" : " ▼"), xloc = xloc.bar_time, style = label.style_label_left, color = #FFFFFF00, textcolor = col, size = size.tiny, text_font_family = font.family_monospace, tooltip = peers, force_overlay = true)
+    f_keep(stageHistory, Ink.new(ln, lb), 36)
+
+var line trueOpen = na
+var label trueTag = na
+var line previousHigh = na
+var line previousLow = na
+var int openStamp = na
+var int priorQuarter = na
+var int lastBullAnchor = na
+var int lastBearAnchor = na
+var string lastBullStack = ""
+var string lastBearStack = ""
+var string lastNanoMark = ""
+var int lastNanoStart = na
+bool bullStage = false
+bool bearStage = false
+bool tripleStage = false
+
+if clockOk and barstate.isconfirmed
+    int visibleSlot = 0
+    for idx = MONTH to NANO
+        [start, finish, parent, trueTime, phase] = f_bounds(time, idx)
+        if f_rowEnabled(idx)
+            visibleSlot += 1
+            Lane lane = lanes.get(idx - MONTH)
+            lane.updateLane(idx, visibleSlot, start, finish, phase)
+        bool showTier = drawSmtLayer and f_smtEnabled(idx)
+        if showTier or (showLiquidity and idx == M90)
+            Cycle cycle = cycles.get(idx - MONTH)
+            bool layerOk = chartMs <= (idx == NANO ? 337500 : idx == MICRO ? 1350000 : idx == M90 ? 5400000 : 21600000)
+            cycle.tick(start, layerOk and phase > 0)
+            cycle.up := showTier and layerOk and phase > 0 ? cycle.divergence(true) : ""
+            cycle.dn := showTier and layerOk and phase > 0 ? cycle.divergence(false) : ""
+            if showTier and showSmt
+                cycle.paint(idx, true, cycle.up)
+                cycle.paint(idx, false, cycle.dn)
+
+    if showStages
+        [upAt, upNames, upCount, upPeers] = f_stage(true)
+        [dnAt, dnNames, dnCount, dnPeers] = f_stage(false)
+        bullStage := upCount >= minStages and (na(lastBullAnchor) or upAt - lastBullAnchor > swingTolerance * chartMs or upNames != lastBullStack)
+        bearStage := dnCount >= minStages and (na(lastBearAnchor) or dnAt - lastBearAnchor > swingTolerance * chartMs or dnNames != lastBearStack)
+        if bullStage
+            f_stagePaint(true, upNames, upCount, upPeers)
+            lastBullAnchor := upAt
+            lastBullStack := upNames
+        if bearStage
+            f_stagePaint(false, dnNames, dnCount, dnPeers)
+            lastBearAnchor := dnAt
+            lastBearStack := dnNames
+
+    [s90, e90, parent90, to90, q90] = f_bounds(time, M90)
+    if showOpen and time <= to90 and time_close > to90 and (na(openStamp) or openStamp != to90)
+        openStamp := to90
+        if not na(trueOpen)
+            line.delete(trueOpen)
+            label.delete(trueTag)
+        trueOpen := line.new(time, open, time_close, open, xloc = xloc.bar_time, color = #626871, style = line.style_dotted, force_overlay = true)
+        trueTag := label.new(time_close, open, "T90mO", xloc = xloc.bar_time, style = label.style_label_left, color = #FFFFFF00, textcolor = #626871, size = size.tiny, text_font_family = font.family_monospace, force_overlay = true)
+    if not na(trueOpen)
+        line.set_x2(trueOpen, time_close + chartMs * 8)
+        label.set_x(trueTag, time_close + chartMs * 8)
+    if showLiquidity and chartMs <= 5400000 and (na(priorQuarter) or s90 != priorQuarter)
+        priorQuarter := s90
+        Cycle c90 = cycles.get(M90 - MONTH)
+        if not na(previousHigh)
+            line.delete(previousHigh)
+        if not na(previousLow)
+            line.delete(previousLow)
+        if not na(c90.ph)
+            previousHigh := line.new(c90.phAt, c90.ph, e90, c90.ph, xloc = xloc.bar_time, color = bear, style = line.style_dotted, force_overlay = true)
+            previousLow := line.new(c90.plAt, c90.pl, e90, c90.pl, xloc = xloc.bar_time, color = bull, style = line.style_dotted, force_overlay = true)
+    if showStackNote and chartMs <= 337500
+        [nanoStart, nanoEnd, nanoParent, nanoOpen, nanoPhase] = f_bounds(time, NANO)
+        if na(lastNanoStart) or nanoStart != lastNanoStart
+            lastNanoStart := nanoStart
+            string digits = f_mark(nanoStart, NANO)
+            tripleStage := str.length(digits) == 3 and lastNanoMark != digits
+            lastNanoMark := digits
+            if tripleStage
+                int edge = time + chartMs * 14
+                line noteLine = line.new(time, low, edge, low, xloc = xloc.bar_time, color = bear, width = 1, force_overlay = true)
+                label noteTag = label.new(edge, low, digits + "\nSequence Of Sequences", xloc = xloc.bar_time, style = label.style_label_up, color = #FFFFFF00, textcolor = bear, size = size.tiny, text_font_family = font.family_monospace, force_overlay = true)
+                f_keep(stageHistory, Ink.new(noteLine, noteTag), 36)
+
+plot(0, "Pane floor", color = #FFFFFF00, editable = false, display = display.pane)
+plot(100, "Pane ceiling", color = #FFFFFF00, editable = false, display = display.pane)
+alertcondition(bullStage, "Bullish SSMT stage", "Bullish quarter SSMT stage on {{ticker}}.")
+alertcondition(bearStage, "Bearish SSMT stage", "Bearish quarter SSMT stage on {{ticker}}.")
+alertcondition(tripleStage, "Sequence of Sequences", "Three adjacent clock tiers share a 3, 6 or 9 root on {{ticker}}.")

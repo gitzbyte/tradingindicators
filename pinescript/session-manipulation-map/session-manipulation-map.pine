@@ -1,0 +1,405 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// Session Stat Map+ : replica of "Session Statistical Mapping° [Pro+] (Joshuuu)" by toodegrees.
+// The original is invite-only (no source). Rebuilt from its description, update log and published screenshots.
+// See session_stat_map_plus.md for what was inferred.
+//@version=6
+indicator("Session Manipulation Map+", "Session MMap+ | arleay", overlay = true, max_lines_count = 500, max_labels_count = 500, max_bars_back = 5000)
+
+// ───────────────────────── Inputs ─────────────────────────
+G_S = "Sessions"
+s1On = input.bool(true,  "", inline = "s1", group = G_S)
+s1   = input.session("0200-0500", "", inline = "s1", group = G_S)
+s2On = input.bool(true,  "", inline = "s2", group = G_S)
+s2   = input.session("0830-1100", "", inline = "s2", group = G_S)
+s3On = input.bool(false, "", inline = "s3", group = G_S)
+s3   = input.session("0930-1030", "", inline = "s3", group = G_S)
+s4On = input.bool(true,  "", inline = "s4", group = G_S)
+s4   = input.session("1330-1600", "", inline = "s4", group = G_S)
+sbOn = input.bool(false, "Silver Bullet Stat Map (03-04, 10-11, 14-15)", group = G_S)
+mcOn = input.bool(false, "Macro Stat Map (ICT macros)", group = G_S)
+tz   = input.string("America/New_York", "Time Zone", group = G_S)
+
+G_ST = "Style"
+oOn  = input.bool(true, "Open",  inline = "o", group = G_ST)
+oCol = input.color(#FF9800, "",  inline = "o", group = G_ST)
+oSty = input.string("Dotted", "", ["Solid", "Dotted", "Dashed"], inline = "o", group = G_ST)
+oW   = input.int(1, "", 1, 4, inline = "o", group = G_ST)
+mOn  = input.bool(true, "Man.",  inline = "m", group = G_ST)
+mCol = input.color(#434651, "",  inline = "m", group = G_ST)
+mSty = input.string("Dotted", "", ["Solid", "Dotted", "Dashed"], inline = "m", group = G_ST)
+mW   = input.int(1, "", 1, 4, inline = "m", group = G_ST)
+dOn  = input.bool(true, "Dis.",  inline = "d", group = G_ST)
+dCol = input.color(#434651, "",  inline = "d", group = G_ST)
+dSty = input.string("Dotted", "", ["Solid", "Dotted", "Dashed"], inline = "d", group = G_ST)
+dW   = input.int(1, "", 1, 4, inline = "d", group = G_ST)
+tOn  = input.bool(true, "Time",  inline = "t", group = G_ST)
+tCol = input.color(#434651, "",  inline = "t", group = G_ST)
+tSty = input.string("Dotted", "", ["Solid", "Dotted", "Dashed"], inline = "t", group = G_ST)
+tW   = input.int(1, "", 1, 4, inline = "t", group = G_ST)
+histN   = input.int(0, "Historical Sessions", 0, 50, group = G_ST)
+showLb  = input.bool(true, "Show Available Lookback", group = G_ST)
+lblSize = input.string("Small", "Size", ["Tiny", "Small", "Normal"], group = G_ST)
+lblPos  = input.string("Right", "Label Position", ["Right", "Left"], group = G_ST)
+extend  = input.bool(true, "Extend Lines until Session Close", group = G_ST)
+delOld  = input.bool(true, "Delete old Labels", group = G_ST)
+abbr    = input.bool(true, "Abbreviate Labels", group = G_ST)
+
+G_C = "Calculation"
+calcLb  = input.int(1000, "Calculation Lookback", 1, 5000, group = G_C, tooltip = "Maximum number of past sessions used for the averages. Limited by the bars loaded on the chart.")
+method  = input.string("Mean", "Method", ["Mean", "Median"], group = G_C)
+unit    = input.string("Points", "Measure", ["Points", "Percent"], group = G_C)
+
+G_T = "Table Settings"
+tbSize = input.string("Small", "", ["Tiny", "Small", "Normal"], inline = "tb", group = G_T)
+tbY    = input.string("Bottom", "", ["Top", "Middle", "Bottom"], inline = "tb", group = G_T)
+tbX    = input.string("Center", "", ["Left", "Center", "Right"], inline = "tb", group = G_T)
+
+G_L = "Stat Map Liquidity"
+lqOn   = input.bool(false, "Show Liquidity", group = G_L)
+lqPiv  = input.bool(true, "Swing Highs / Lows", inline = "lq1", group = G_L)
+lqLen  = input.int(5, "Strength", 1, 20, inline = "lq1", group = G_L)
+lqPD   = input.bool(true, "Previous Day High / Low", group = G_L)
+lqPS   = input.bool(true, "Previous Session High / Low", group = G_L)
+lqRoo  = input.bool(true, "Range of Opportunity only (between M and D)", group = G_L)
+lqMax  = input.int(3, "Max Pools per Side", 1, 10, group = G_L)
+lqCol  = input.color(#434651, "Pool", inline = "lqc", group = G_L)
+rdCol  = input.color(#F23645, "Raid", inline = "lqc", group = G_L)
+
+G_A = "Alerts"
+alLvl  = input.bool(true, "Level touched (M / D)", group = G_A)
+alTime = input.bool(true, "Projected Time reached", group = G_A)
+alRaid = input.bool(false, "Liquidity raided", group = G_A)
+
+// ───────────────────────── Helpers ─────────────────────────
+isDark = (color.r(chart.bg_color) + color.g(chart.bg_color) + color.b(chart.bg_color)) / 3 < 128
+fc(color c, color def) => isDark and c == def ? #B2B5BE : c
+cO = oCol
+cM = fc(mCol, #434651)
+cD = fc(dCol, #434651)
+cT = fc(tCol, #434651)
+cL = fc(lqCol, #434651)
+
+fSty(string s) => s == "Solid" ? line.style_solid : s == "Dashed" ? line.style_dashed : line.style_dotted
+fSize(string s) => s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : size.small
+
+lSz  = fSize(lblSize)
+lRgt = lblPos == "Right"
+
+// "HHMM-HHMM" -> minutes of day
+fMin(string s, int off) => int(str.tonumber(str.substring(s, off, off + 2))) * 60 + int(str.tonumber(str.substring(s, off + 2, off + 4)))
+
+fStat(array<float> a) =>
+    float r = na
+    if a.size() > 0
+        r := method == "Median" ? a.median() : a.avg()
+    r
+
+fApply(float o, float v) => na(v) ? na : unit == "Percent" ? o * (1 + v / 100.0) : o + v
+fMeas(float o, float x) => unit == "Percent" ? (x - o) / o * 100.0 : x - o
+
+fPush(array<float> a, float v) =>
+    a.push(v)
+    if a.size() > calcLb
+        a.shift()
+
+// ───────────────────────── Types ─────────────────────────
+type Draw
+    array<line>  hl          // horizontal level lines (x2 follows price when not extended)
+    array<label> hb          // level labels
+    array<line>  other       // verticals and liquidity lines
+    array<label> ob          // time labels, raid marks
+
+type Sess
+    string name
+    string ss
+    bool   on
+    bool   inPrev = false
+    bool   active = false
+    float  o
+    float  h
+    float  l
+    float  c
+    int    st
+    int    et
+    int    hT
+    int    lT
+    float  pH                // previous completed session high / low (liquidity)
+    float  pL
+    array<float> upM         // bearish sessions: high - open (manipulation up)
+    array<float> dnM         // bullish sessions: open - low  (manipulation down)
+    array<float> upD         // bullish sessions: high - open (distribution up)
+    array<float> dnD         // bearish sessions: open - low  (distribution down)
+    array<float> mT          // minutes from start to manipulation extreme
+    array<float> dT          // minutes from start to distribution extreme
+    array<Draw>  draws
+    float  lUM
+    float  lDM
+    float  lUD
+    float  lDD
+    int    tM
+    int    tD
+    bool   aUM = false
+    bool   aDM = false
+    bool   aUD = false
+    bool   aDD = false
+    bool   aTM = false
+    bool   aTD = false
+    array<line>  lqL
+    array<float> lqP
+    array<bool>  lqUp
+    array<bool>  lqHit
+
+fNew(string ss, bool on) =>
+    Sess.new(str.replace_all(ss, ":", ""), ss, on, upM = array.new<float>(), dnM = array.new<float>(), upD = array.new<float>(), dnD = array.new<float>(), mT = array.new<float>(), dT = array.new<float>(), draws = array.new<Draw>(), lqL = array.new<line>(), lqP = array.new<float>(), lqUp = array.new<bool>(), lqHit = array.new<bool>())
+
+var array<Sess> S = array.new<Sess>()
+if barstate.isfirst
+    S.push(fNew(s1, s1On))
+    S.push(fNew(s2, s2On))
+    S.push(fNew(s3, s3On))
+    S.push(fNew(s4, s4On))
+    for x in array.from("0300-0400", "1000-1100", "1400-1500")
+        S.push(fNew(x, sbOn))
+    for x in array.from("0233-0300", "0403-0430", "0850-0910", "0950-1010", "1050-1110", "1150-1210", "1310-1340", "1515-1545")
+        S.push(fNew(x, mcOn))
+
+// ───────────────────────── Liquidity sources ─────────────────────────
+var array<float> phP = array.new<float>()
+var array<int>   phT = array.new<int>()
+var array<float> plP = array.new<float>()
+var array<int>   plT = array.new<int>()
+ph = ta.pivothigh(high, lqLen, lqLen)
+pl = ta.pivotlow(low, lqLen, lqLen)
+pvT = time[lqLen]
+if lqOn and lqPiv
+    if not na(ph)
+        phP.push(ph), phT.push(pvT)
+    if not na(pl)
+        plP.push(pl), plT.push(pvT)
+    if phP.size() > 60
+        phP.shift(), phT.shift()
+    if plP.size() > 60
+        plP.shift(), plT.shift()
+    // drop swept pools
+    if phP.size() > 0
+        for i = phP.size() - 1 to 0
+            if high > phP.get(i) and time > phT.get(i)
+                phP.remove(i), phT.remove(i)
+    if plP.size() > 0
+        for i = plP.size() - 1 to 0
+            if low < plP.get(i) and time > plT.get(i)
+                plP.remove(i), plT.remove(i)
+
+newDay = ta.change(dayofmonth(time, tz)) != 0
+var float dH = na
+var float dL = na
+var float pdH = na
+var float pdL = na
+var int   pdT = na
+var int   dSt = na
+if newDay
+    pdH := dH, pdL := dL, pdT := dSt
+    dH := high, dL := low, dSt := time
+else
+    dH := math.max(nz(dH, high), high)
+    dL := math.min(nz(dL, low), low)
+
+// ───────────────────────── Drawing ─────────────────────────
+fTxt(string a, string full) => abbr ? a : full
+
+fLevel(Draw d, float y, int x1, int x2, color c, string sty, int w, string txt) =>
+    d.hl.push(line.new(x1, y, x2, y, xloc.bar_time, extend.none, c, fSty(sty), w))
+    d.hb.push(label.new(lRgt ? x2 : x1, y, txt, xloc.bar_time, yloc.price, color(na), lRgt ? label.style_label_left : label.style_label_right, c, lSz, text.align_left, text_font_family = font.family_monospace))
+
+fAddLiq(Sess s, Draw d, float p, int t0, bool up) =>
+    float lo = up ? math.min(s.lUM, s.lUD) : math.min(s.lDM, s.lDD)
+    float hi = up ? math.max(s.lUM, s.lUD) : math.max(s.lDM, s.lDD)
+    bool side = up ? p > s.o : p < s.o
+    bool ok = not na(p) and not na(t0) and side and (not lqRoo or (p >= lo and p <= hi))
+    if ok and not s.lqP.includes(p)
+        ln = line.new(t0, p, extend ? s.et : time, p, xloc.bar_time, extend.none, cL, line.style_dashed, 1)
+        d.other.push(ln)
+        s.lqL.push(ln), s.lqP.push(p), s.lqUp.push(up), s.lqHit.push(false)
+
+fDraw(Sess s) =>
+    Draw d = Draw.new(array.new<line>(), array.new<label>(), array.new<line>(), array.new<label>())
+    int x2 = extend ? s.et : time
+    if oOn
+        fLevel(d, s.o, s.st, x2, cO, oSty, oW, fTxt("O", "Open"))
+        d.hb.last().set_textcolor(cT)
+    if mOn
+        fLevel(d, s.lUM, s.st, x2, cM, mSty, mW, fTxt("− M", "− Manipulation"))
+        fLevel(d, s.lDM, s.st, x2, cM, mSty, mW, fTxt("+ M", "+ Manipulation"))
+    if dOn
+        fLevel(d, s.lUD, s.st, x2, cD, dSty, dW, fTxt("− D", "− Distribution"))
+        fLevel(d, s.lDD, s.st, x2, cD, dSty, dW, fTxt("+ D", "+ Distribution"))
+    if tOn
+        float bot = dOn ? s.lDD : s.lDM
+        if not na(s.tM)
+            d.other.push(line.new(s.tM, s.lUM, s.tM, s.lDM, xloc.bar_time, extend.none, cT, fSty(tSty), tW))
+            d.ob.push(label.new(s.tM, bot, str.format_time(s.tM, "HH:mm", tz), xloc.bar_time, yloc.price, color(na), label.style_label_up, cT, lSz, text_font_family = font.family_monospace))
+        if not na(s.tD)
+            d.other.push(line.new(s.tD, s.lUD, s.tD, s.lDD, xloc.bar_time, extend.none, cT, fSty(tSty), tW))
+            d.ob.push(label.new(s.tD, bot, str.format_time(s.tD, "HH:mm", tz), xloc.bar_time, yloc.price, color(na), label.style_label_up, cT, lSz, text_font_family = font.family_monospace))
+    s.lqL.clear(), s.lqP.clear(), s.lqUp.clear(), s.lqHit.clear()
+    if lqOn
+        if lqPiv
+            // nearest pools first
+            if phP.size() > 0
+                for i = phP.size() - 1 to 0
+                    fAddLiq(s, d, phP.get(i), phT.get(i), true)
+            if plP.size() > 0
+                for i = plP.size() - 1 to 0
+                    fAddLiq(s, d, plP.get(i), plT.get(i), false)
+        if lqPD
+            fAddLiq(s, d, pdH, pdT, true)
+            fAddLiq(s, d, pdL, pdT, false)
+        if lqPS
+            fAddLiq(s, d, s.pH, s.st - 86400000, true)
+            fAddLiq(s, d, s.pL, s.st - 86400000, false)
+        // keep the lqMax pools closest to the open on each side
+        for side in array.from(true, false)
+            int n = 0
+            for u in s.lqUp
+                if u == side
+                    n += 1
+            while n > lqMax
+                int far = -1
+                float fd = -1.0
+                for i = 0 to s.lqP.size() - 1
+                    if s.lqUp.get(i) == side and math.abs(s.lqP.get(i) - s.o) > fd
+                        fd := math.abs(s.lqP.get(i) - s.o), far := i
+                s.lqL.get(far).delete()
+                s.lqL.remove(far), s.lqP.remove(far), s.lqUp.remove(far), s.lqHit.remove(far)
+                n -= 1
+    if delOld and s.draws.size() > 0
+        Draw p = s.draws.last()
+        for b in p.hb
+            b.delete()
+        for b in p.ob
+            b.delete()
+    s.draws.push(d)
+    while s.draws.size() > histN + 1
+        Draw old = s.draws.shift()
+        for x in old.hl
+            x.delete()
+        for x in old.hb
+            x.delete()
+        for x in old.other
+            x.delete()
+        for x in old.ob
+            x.delete()
+
+fFinal(Sess s) =>
+    if s.active
+        bool bull = s.c >= s.o
+        float up = fMeas(s.o, s.h)
+        float dn = -fMeas(s.o, s.l)
+        float hm = (s.hT - s.st) / 60000.0
+        float lm = (s.lT - s.st) / 60000.0
+        if bull
+            fPush(s.dnM, dn), fPush(s.upD, up), fPush(s.mT, lm), fPush(s.dT, hm)
+        else
+            fPush(s.upM, up), fPush(s.dnD, dn), fPush(s.mT, hm), fPush(s.dT, lm)
+        s.pH := s.h, s.pL := s.l
+        s.active := false
+
+// ───────────────────────── Engine ─────────────────────────
+if timeframe.isintraday
+    for s in S
+        if not s.on
+            continue
+        bool inS = not na(time(timeframe.period, s.ss, tz))
+        int sm = fMin(s.ss, 0)
+        int em = fMin(s.ss, 5)
+        int dur = (em - sm + 1440) % 1440
+        dur := dur == 0 ? 1440 : dur
+        int bm = hour(time, tz) * 60 + minute(time, tz)
+        int st = timestamp(tz, year(time, tz), month(time, tz), dayofmonth(time, tz), int(sm / 60), sm % 60)
+        if bm < sm and (bm - sm + 1440) % 1440 < dur
+            st -= 86400000
+        if inS and (not s.inPrev or st != s.st)
+            fFinal(s)
+            s.active := true
+            s.o := open, s.h := high, s.l := low, s.c := close
+            s.st := st, s.et := st + dur * 60000
+            s.hT := time, s.lT := time
+            s.aUM := false, s.aDM := false, s.aUD := false, s.aDD := false, s.aTM := false, s.aTD := false
+            float mUM = fStat(s.upM)
+            float mDM = fStat(s.dnM)
+            float mUD = fStat(s.upD)
+            float mDD = fStat(s.dnD)
+            s.lUM := fApply(s.o, mUM)
+            s.lDM := fApply(s.o, na(mDM) ? na : -mDM)
+            s.lUD := fApply(s.o, mUD)
+            s.lDD := fApply(s.o, na(mDD) ? na : -mDD)
+            float tm = fStat(s.mT)
+            float td = fStat(s.dT)
+            s.tM := na(tm) ? na : s.st + int(math.round(tm * 60000))
+            s.tD := na(td) ? na : s.st + int(math.round(td * 60000))
+            if s.mT.size() > 0
+                fDraw(s)
+        else if inS and s.active
+            if high > s.h
+                s.h := high, s.hT := time
+            if low < s.l
+                s.l := low, s.lT := time
+            s.c := close
+        else if not inS and s.inPrev
+            fFinal(s)
+        s.inPrev := inS
+
+        // live updates for the running session
+        if inS and s.draws.size() > 0
+            Draw d = s.draws.last()
+            if not extend
+                for x in d.hl
+                    x.set_x2(time)
+                if lRgt
+                    for b in d.hb
+                        b.set_x(time)
+            for [i, ln0] in s.lqL
+                if not s.lqHit.get(i)
+                    float p = s.lqP.get(i)
+                    bool hit = s.lqUp.get(i) ? high >= p : low <= p
+                    if hit
+                        s.lqHit.set(i, true)
+                        line ln = s.lqL.get(i)
+                        ln.set_x2(time), ln.set_color(rdCol), ln.set_style(line.style_solid)
+                        d.ob.push(label.new(time, p, "×", xloc.bar_time, yloc.price, color(na), label.style_label_center, rdCol, lSz))
+                        if alRaid
+                            alert(syminfo.ticker + " " + s.name + " liquidity raided at " + str.tostring(p, format.mintick), alert.freq_once_per_bar)
+                    else if not extend
+                        s.lqL.get(i).set_x2(time)
+            if alLvl and s.active
+                if not s.aUM and not na(s.lUM) and high >= s.lUM
+                    s.aUM := true, alert(syminfo.ticker + " " + s.name + " − M reached", alert.freq_once_per_bar)
+                if not s.aDM and not na(s.lDM) and low <= s.lDM
+                    s.aDM := true, alert(syminfo.ticker + " " + s.name + " + M reached", alert.freq_once_per_bar)
+                if not s.aUD and not na(s.lUD) and high >= s.lUD
+                    s.aUD := true, alert(syminfo.ticker + " " + s.name + " − D reached", alert.freq_once_per_bar)
+                if not s.aDD and not na(s.lDD) and low <= s.lDD
+                    s.aDD := true, alert(syminfo.ticker + " " + s.name + " + D reached", alert.freq_once_per_bar)
+            if alTime and s.active
+                if not s.aTM and not na(s.tM) and time >= s.tM
+                    s.aTM := true, alert(syminfo.ticker + " " + s.name + " projected manipulation time " + str.format_time(s.tM, "HH:mm", tz), alert.freq_once_per_bar)
+                if not s.aTD and not na(s.tD) and time >= s.tD
+                    s.aTD := true, alert(syminfo.ticker + " " + s.name + " projected distribution time " + str.format_time(s.tD, "HH:mm", tz), alert.freq_once_per_bar)
+
+// ───────────────────────── Lookback table ─────────────────────────
+fPosT() =>
+    tbY == "Top" ? (tbX == "Left" ? position.top_left : tbX == "Right" ? position.top_right : position.top_center) : tbY == "Middle" ? (tbX == "Left" ? position.middle_left : tbX == "Right" ? position.middle_right : position.middle_center) : (tbX == "Left" ? position.bottom_left : tbX == "Right" ? position.bottom_right : position.bottom_center)
+
+var table tb = table.new(fPosT(), 2, 20, border_width = 1)
+if barstate.islast and showLb and timeframe.isintraday
+    tb.clear(0, 0, 1, 19)
+    color bg  = isDark ? #131722 : #FFFFFF
+    color fg  = isDark ? #B2B5BE : #434651
+    color brd = isDark ? #B2B5BE : #434651
+    tb.set_frame_color(brd), tb.set_frame_width(1), tb.set_border_color(brd)
+    int r = 0
+    for s in S
+        if s.on and r < 20
+            tb.cell(0, r, s.name, text_color = fg, bgcolor = bg, text_size = fSize(tbSize), text_font_family = font.family_monospace)
+            tb.cell(1, r, str.tostring(s.mT.size()), text_color = fg, bgcolor = bg, text_size = fSize(tbSize), text_font_family = font.family_monospace)
+            r += 1

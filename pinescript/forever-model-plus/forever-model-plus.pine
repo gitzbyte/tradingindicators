@@ -1,0 +1,638 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+indicator("Forever Model+", "FM+", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 500)
+
+const string NY = "America/New_York"
+
+bias = input.string("Both", "Bias", options = ["Both", "Bullish", "Bearish"], group = "Model", tooltip = "bullish keeps only gaps and setups for upside, bearish only downside, both is neutral")
+tfPick = input.string("Automatic", "Timeframe alignment", options = ["Automatic", "1m-15m", "5m-1H", "15m-4H", "1H-1D", "4H-1W", "Custom"], group = "Model", tooltip = "chart timeframe first, then the timeframe the gaps are read from. a fixed pair only runs on its own chart timeframe. automatic follows the chart")
+ltfCustom = input.timeframe("15", "Custom: chart", group = "Model", inline = "cu")
+htfCustom = input.timeframe("240", "gaps", group = "Model", inline = "cu")
+sweepLen = input.int(20, "Sweep lookback (bars)", minval = 3, maxval = 100, group = "Model", tooltip = "a sweep is a new high or low against this many bars. the divergence is read on that bar")
+cisdBody = input.float(0.5, "CISD min body (ATR)", minval = 0.0, step = 0.1, group = "Model", tooltip = "the closing candle that changes delivery needs at least this body")
+modelBars = input.int(30, "Gap to divergence (bars)", minval = 1, maxval = 300, group = "Model", tooltip = "bars allowed between the first touch of a gap and the divergence")
+cisdBars = input.int(10, "Divergence to close (bars)", minval = 1, maxval = 100, group = "Model", tooltip = "bars allowed between the divergence and the closing candle")
+liveBars = input.int(150, "Expiry (bars)", minval = 10, maxval = 1000, group = "Model", tooltip = "a live order block is dropped after this many bars")
+erlLen = input.int(2, "ERL swing bars", minval = 1, maxval = 10, group = "Model", tooltip = "bars each side of a swing on the gap timeframe. the nearest untaken swing beyond price is the external liquidity")
+projStr = input.string("2", "OB projections", group = "Model", tooltip = "multiples of the order block body, comma separated, up to four")
+
+pairMode = input.string("Auto", "SMT pair", options = ["Auto", "Manual"], group = "SMT", inline = "p1")
+pairIn = input.symbol("CME_MINI:ES1!", "", group = "SMT", inline = "p1")
+inv1 = input.bool(false, "Inverse", group = "SMT", inline = "p1", tooltip = "for negatively correlated pairs, gold and the dollar for example")
+pair2Mode = input.string("Off", "Second pair", options = ["Off", "Auto", "Manual"], group = "SMT", inline = "p2")
+pair2In = input.symbol("CBOT_MINI:YM1!", "", group = "SMT", inline = "p2")
+inv2 = input.bool(false, "Inverse", group = "SMT", inline = "p2", tooltip = "a divergence against either pair counts")
+
+useTime = input.bool(false, "Time filter", group = "Time", tooltip = "the order block must form inside an enabled block. with no block enabled the filter is off")
+b1on = input.bool(true, "", group = "Time", inline = "b1")
+b1ses = input.session("0200-0500", "", group = "Time", inline = "b1")
+b1tz = input.string("America/New_York", "", group = "Time", inline = "b1", tooltip = "timezone name, for example America/New_York, Europe/London or UTC")
+b2on = input.bool(true, "", group = "Time", inline = "b2")
+b2ses = input.session("0800-1200", "", group = "Time", inline = "b2")
+b2tz = input.string("America/New_York", "", group = "Time", inline = "b2")
+b3on = input.bool(true, "", group = "Time", inline = "b3")
+b3ses = input.session("1330-1615", "", group = "Time", inline = "b3")
+b3tz = input.string("America/New_York", "", group = "Time", inline = "b3")
+b4on = input.bool(true, "", group = "Time", inline = "b4")
+b4ses = input.session("2000-2300", "", group = "Time", inline = "b4")
+b4tz = input.string("America/New_York", "", group = "Time", inline = "b4")
+
+history = input.int(5, "Model history", minval = 0, maxval = 40, group = "Display", tooltip = "finished models kept on the chart. 0 shows live models only")
+viewMode = input.string("Minimal", "View", options = ["Minimal", "Full"], group = "Display", tooltip = "minimal: gaps and models. full: adds models dropped before an order block, with the reason")
+lookback = input.string("1 Month", "Lookback", options = ["1 Day", "1 Week", "1 Month", "Max"], group = "Display", tooltip = "gaps and models older than this are hidden")
+showFvg = input.bool(true, "FVG", group = "Display", inline = "f")
+showCe = input.bool(true, "CE", group = "Display", inline = "f", tooltip = "consequent encroachment, the midpoint of each gap")
+fvgSmt = input.bool(false, "Only FVG with SMT", group = "Display", tooltip = "draws a gap only after a divergence formed at it")
+showSmt = input.bool(true, "SMT lines", group = "Display")
+showSweep = input.bool(false, "Liquidity sweep", group = "Display", tooltip = "a dotted line at the high or low that was swept")
+showOb = input.bool(true, "Order block", group = "Display")
+showProj = input.bool(true, "Projections", group = "Display")
+showErl = input.bool(true, "ERL", group = "Display")
+showMarks = input.bool(true, "Markers", group = "Display", tooltip = "projection and ERL outcomes, with or without a revisit of the order block, and invalidation")
+showLabels = input.bool(true, "Labels", group = "Display", tooltip = "off hides all chart text and keeps lines, boxes and markers")
+fvgKept = input.int(6, "FVG kept", minval = 1, maxval = 30, group = "Display", tooltip = "display budget. every gap is still tracked")
+extBars = input.int(5, "Right extension (bars)", minval = 1, maxval = 100, group = "Display")
+textSize = input.string("Small", "Text", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = "Display")
+showTable = input.bool(true, "Table", group = "Display", inline = "t")
+tableSpot = input.string("Top Right", "", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = "Display", inline = "t")
+
+showAmd = input.bool(false, "AMD boxes", group = "AMD", tooltip = "accumulation, manipulation and distribution thirds of each cycle, on New York time from 18:00")
+amdMode = input.string("90m", "Cycle", options = ["90m", "6H"], group = "AMD")
+amdKept = input.int(2, "Cycles kept", minval = 1, maxval = 8, group = "AMD")
+amdA = input.color(color.new(#787B86, 88), "Accumulation", group = "AMD", inline = "a")
+amdM = input.color(color.new(#F23645, 88), "Manipulation", group = "AMD", inline = "a")
+amdD = input.color(color.new(#2962FF, 88), "Distribution", group = "AMD", inline = "a")
+
+longCol = input.color(#2962FF, "Bullish", group = "Style", inline = "c")
+shortCol = input.color(#F23645, "Bearish", group = "Style", inline = "c")
+inkCol = input.color(#000000, "Lines", group = "Style", inline = "c", tooltip = "SMT lines, ERL and table frame")
+gapFill = input.color(color.new(#787B86, 82), "FVG", group = "Style", inline = "d")
+gapTxt = input.color(#787B86, "FVG text", group = "Style", inline = "d")
+mkHit = input.color(#089981, "Revisited", group = "Style", inline = "e")
+mkRun = input.color(#FF9800, "No revisit", group = "Style", inline = "e")
+mkBad = input.color(#787B86, "Invalidated", group = "Style", inline = "e")
+tblText = input.color(#000000, "Table text", group = "Style", inline = "f")
+tblFill = input.color(color.new(#FFFFFF, 25), "Table fill", group = "Style", inline = "f")
+
+noFill = color.new(color.black, 100)
+txt = textSize == "Tiny" ? size.tiny : textSize == "Small" ? size.small : textSize == "Normal" ? size.normal : textSize == "Large" ? size.large : size.huge
+int chartSec = timeframe.in_seconds()
+int barMs = chartSec * 1000
+float atrV = ta.atr(14)
+int lbMs = lookback == "1 Day" ? 86400000 : lookback == "1 Week" ? 604800000 : lookback == "1 Month" ? 2592000000 : 0
+
+type Gap
+    int dir
+    float top
+    float bot
+    int t0
+    bool dead = false
+    bool smt = false
+    bool spent = false
+    int endT
+
+type Model
+    int dir
+    int state = 1
+    Gap g
+    int tagT
+    int tagBar
+    int smtT
+    int smtBar
+    float swPx
+    float exPx
+    int refT
+    float refPx
+    float pad
+    int pIdx
+    float pRef
+    string pNm = ""
+    int obT
+    int obBar
+    float obLvl
+    float obHi
+    float obLo
+    float obBody
+    float erl
+    int erlT
+    bool rev = false
+    int endT
+    string why = ""
+    array<float> projPx
+    array<bool> projHit
+    array<int> mkT
+    array<int> mkK
+
+type Ev
+    bool tag = false
+    bool active = false
+    bool proj = false
+    bool erl = false
+
+type Bag
+    array<line> lines
+    array<label> labels
+    array<box> boxes
+
+method clean(Bag b) =>
+    for l in b.lines
+        line.delete(l)
+    for l in b.labels
+        label.delete(l)
+    for x in b.boxes
+        box.delete(x)
+    b.lines.clear()
+    b.labels.clear()
+    b.boxes.clear()
+    true
+
+newBag() => Bag.new(array.new<line>(), array.new<label>(), array.new<box>())
+
+var array<Gap> gaps = array.new<Gap>()
+var array<Model> models = array.new<Model>()
+var array<float> eHiPx = array.new<float>()
+var array<int> eHiT = array.new<int>()
+var array<float> eLoPx = array.new<float>()
+var array<int> eLoT = array.new<int>()
+var array<int> amT = array.new<int>()
+var array<int> amP = array.new<int>()
+var array<float> amH = array.new<float>()
+var array<float> amL = array.new<float>()
+var Ev ev = Ev.new()
+var Bag bag = newBag()
+var table tbl = na
+var float dnOpen = na
+var float upOpen = na
+
+f_parse(string s) =>
+    array<float> out = array.new<float>()
+    for p in str.split(s, ",")
+        float v = str.tonumber(str.trim(p))
+        if not na(v) and v > 0 and out.size() < 4
+            out.push(v)
+    if out.size() == 0
+        out.push(2.0)
+    out
+
+var array<float> projK = f_parse(projStr)
+
+tfName(string tf) =>
+    int sec = timeframe.in_seconds(tf)
+    string r = ""
+    if sec < 3600 or (sec < 86400 and sec % 3600 != 0)
+        r := str.tostring(int(sec / 60)) + "m"
+    else if sec < 86400
+        r := str.tostring(int(sec / 3600)) + "H"
+    else if sec < 604800
+        r := str.tostring(int(sec / 86400)) + "D"
+    else if sec < 2592000
+        r := str.tostring(int(sec / 604800)) + "W"
+    else
+        r := "1M"
+    r
+
+f_px(float p) => na(p) ? "-" : str.tostring(p, format.mintick)
+
+string autoHtf = chartSec <= 60 ? "15" : chartSec <= 300 ? "60" : chartSec <= 900 ? "240" : chartSec <= 3600 ? "D" : chartSec <= 14400 ? "W" : "M"
+string ltfTf = switch tfPick
+    "1m-15m" => "1"
+    "5m-1H" => "5"
+    "15m-4H" => "15"
+    "1H-1D" => "60"
+    "4H-1W" => "240"
+    "Custom" => ltfCustom
+    => timeframe.period
+string htfTf = switch tfPick
+    "1m-15m" => "15"
+    "5m-1H" => "60"
+    "15m-4H" => "240"
+    "1H-1D" => "D"
+    "4H-1W" => "W"
+    "Custom" => htfCustom
+    => autoHtf
+bool tfOk = timeframe.in_seconds(ltfTf) == chartSec and timeframe.in_seconds(htfTf) > chartSec
+
+string root1 = switch syminfo.root
+    "NQ" => "ES"
+    "ES" => "NQ"
+    "MNQ" => "MES"
+    "MES" => "MNQ"
+    "YM" => "ES"
+    "MYM" => "MES"
+    "GC" => "SI"
+    "SI" => "GC"
+    "MGC" => "SIL"
+    "SIL" => "MGC"
+    "BTCUSD" => "ETHUSD"
+    "ETHUSD" => "BTCUSD"
+    "BTCUSDT" => "ETHUSDT"
+    "ETHUSDT" => "BTCUSDT"
+    "EURUSD" => "GBPUSD"
+    "GBPUSD" => "EURUSD"
+    "AUDUSD" => "NZDUSD"
+    "NZDUSD" => "AUDUSD"
+    => ""
+string root2 = switch syminfo.root
+    "NQ" => "YM"
+    "ES" => "YM"
+    "YM" => "NQ"
+    "MNQ" => "MYM"
+    "MES" => "MYM"
+    "MYM" => "MNQ"
+    => ""
+
+f_pairSym(string newRoot) =>
+    string r = ""
+    if newRoot != ""
+        if newRoot == "YM" or newRoot == "MYM"
+            r := "CBOT_MINI:" + newRoot + "1!"
+        else if newRoot == "NQ" or newRoot == "ES" or newRoot == "MNQ" or newRoot == "MES"
+            r := "CME_MINI:" + newRoot + "1!"
+        else
+            r := syminfo.prefix + ":" + str.replace(syminfo.ticker, syminfo.root, newRoot)
+    r
+
+string p1Sym = pairMode == "Manual" ? pairIn : f_pairSym(root1)
+string p2Sym = pair2Mode == "Manual" ? pair2In : pair2Mode == "Auto" ? f_pairSym(root2) : ""
+string selfSym = syminfo.prefix + ":" + syminfo.ticker
+bool p1Ok = p1Sym != "" and p1Sym != selfSym
+bool p2Ok = p2Sym != "" and p2Sym != selfSym
+string p1Nm = array.last(str.split(p1Sym, ":"))
+string p2Nm = array.last(str.split(p2Sym, ":"))
+
+[o1H, o1L, o1Hx, o1Lx] = request.security(p1Ok ? p1Sym : syminfo.tickerid, timeframe.period, [high, low, ta.highest(high, sweepLen)[1], ta.lowest(low, sweepLen)[1]], ignore_invalid_symbol = true)
+[o2H, o2L, o2Hx, o2Lx] = request.security(p2Ok ? p2Sym : syminfo.tickerid, timeframe.period, [high, low, ta.highest(high, sweepLen)[1], ta.lowest(low, sweepLen)[1]], ignore_invalid_symbol = true)
+
+f_htf(int n) =>
+    bool bu = low[1] > high[3]
+    bool be = high[1] < low[3]
+    [time, bu ? 1 : be ? -1 : 0, bu ? low[1] : be ? low[3] : na, bu ? high[3] : be ? high[1] : na, time[2], ta.pivothigh(high, n, n)[1], ta.pivotlow(low, n, n)[1], time[n + 1]]
+
+[hT, gDir, gTop, gBot, gT0, hPh, hPl, hPt] = request.security(syminfo.tickerid, htfTf, f_htf(erlLen), lookahead = barmerge.lookahead_on)
+bool hNew = tfOk and hT != nz(hT[1])
+
+float hiN = ta.highest(high, sweepLen)[1]
+float loN = ta.lowest(low, sweepLen)[1]
+bool cSweepHi = high > hiN
+bool cSweepLo = low < loN
+
+f_smt(float oH, float oL, float oHx, float oLx, bool ok, bool inv, bool bull) =>
+    bool pSwLo = oL < oLx
+    bool pSwHi = oH > oHx
+    bool pLoNear = pSwLo or pSwLo[1]
+    bool pHiNear = pSwHi or pSwHi[1]
+    bool res = false
+    if ok
+        res := bull ? (cSweepLo and not (inv ? pHiNear : pLoNear)) : (cSweepHi and not (inv ? pLoNear : pHiNear))
+    res
+
+bool smtBull1 = f_smt(o1H, o1L, o1Hx, o1Lx, p1Ok, inv1, true)
+bool smtBear1 = f_smt(o1H, o1L, o1Hx, o1Lx, p1Ok, inv1, false)
+bool smtBull2 = f_smt(o2H, o2L, o2Hx, o2Lx, p2Ok, inv2, true)
+bool smtBear2 = f_smt(o2H, o2L, o2Hx, o2Lx, p2Ok, inv2, false)
+
+bool in1 = b1on and not na(time(timeframe.period, b1ses, b1tz))
+bool in2 = b2on and not na(time(timeframe.period, b2ses, b2tz))
+bool in3 = b3on and not na(time(timeframe.period, b3ses, b3tz))
+bool in4 = b4on and not na(time(timeframe.period, b4ses, b4tz))
+bool anyBlk = b1on or b2on or b3on or b4on
+bool inSess = not useTime or not anyBlk or in1 or in2 or in3 or in4
+
+pendingOf(int d) =>
+    bool r = false
+    for m in models
+        if m.dir == d and (m.state == 1 or m.state == 2)
+            r := true
+    r
+
+newModel(Gap g) =>
+    Model.new(dir = g.dir, g = g, tagT = time, tagBar = bar_index, projPx = array.new<float>(), projHit = array.new<bool>(), mkT = array.new<int>(), mkK = array.new<int>())
+
+drop(Model m, string why) =>
+    m.state := 0
+    m.why := why
+    m.endT := time
+    true
+
+stageSmt(Model m, int idx) =>
+    m.state := 2
+    m.smtT := time
+    m.smtBar := bar_index
+    m.swPx := m.dir == 1 ? low : high
+    m.exPx := m.swPx
+    m.pIdx := idx
+    m.pNm := idx == 1 ? p1Nm : p2Nm
+    bool iv = idx == 1 ? inv1 : inv2
+    float hx = idx == 1 ? o1Hx : o2Hx
+    float lx = idx == 1 ? o1Lx : o2Lx
+    m.pRef := m.dir == 1 ? (iv ? hx : lx) : (iv ? lx : hx)
+    m.pad := 0.25 * atrV
+    float ex = na
+    int exT = na
+    for k = 1 to sweepLen
+        float v = m.dir == 1 ? low[k] : high[k]
+        if not na(v) and (na(ex) or (m.dir == 1 ? v < ex : v > ex))
+            ex := v
+            exT := time[k]
+    m.refPx := ex
+    m.refT := exT
+    m.g.smt := true
+    true
+
+stageOb(Model m) =>
+    m.state := 3
+    m.obT := time
+    m.obBar := bar_index
+    m.obLvl := open
+    m.obHi := high
+    m.obLo := low
+    m.obBody := math.abs(close - open)
+    float best = na
+    int bestT = na
+    if m.dir == 1
+        for [j, px] in eHiPx
+            if px > close and (na(best) or px < best)
+                best := px
+                bestT := eHiT.get(j)
+    else
+        for [j, px] in eLoPx
+            if px < close and (na(best) or px > best)
+                best := px
+                bestT := eLoT.get(j)
+    m.erl := best
+    m.erlT := bestT
+    for k in projK
+        m.projPx.push(m.obLvl + m.dir * k * m.obBody)
+        m.projHit.push(false)
+    true
+
+ev.tag := false
+ev.active := false
+ev.proj := false
+ev.erl := false
+
+if barstate.isconfirmed and tfOk
+    if hNew
+        if gDir != 0 and not na(gTop) and not na(gBot) and (bias == "Both" or (bias == "Bullish" and gDir == 1) or (bias == "Bearish" and gDir == -1))
+            gaps.push(Gap.new(gDir, gTop, gBot, gT0))
+            if gaps.size() > 150
+                gaps.shift()
+        if not na(hPh)
+            eHiPx.push(hPh)
+            eHiT.push(hPt)
+            if eHiPx.size() > 40
+                eHiPx.shift()
+                eHiT.shift()
+        if not na(hPl)
+            eLoPx.push(hPl)
+            eLoT.push(hPt)
+            if eLoPx.size() > 40
+                eLoPx.shift()
+                eLoT.shift()
+
+    if eHiPx.size() > 0
+        for i = eHiPx.size() - 1 to 0
+            if high > eHiPx.get(i)
+                eHiPx.remove(i)
+                eHiT.remove(i)
+    if eLoPx.size() > 0
+        for i = eLoPx.size() - 1 to 0
+            if low < eLoPx.get(i)
+                eLoPx.remove(i)
+                eLoT.remove(i)
+
+    if gaps.size() > 0
+        for i = gaps.size() - 1 to 0
+            Gap g = gaps.get(i)
+            bool dies = g.dir == 1 ? close < g.bot : close > g.top
+            if dies
+                g.dead := true
+                g.endT := time
+                gaps.remove(i)
+
+    if gaps.size() > 0
+        for i = 0 to gaps.size() - 1
+            Gap g = gaps.get(i)
+            if not g.spent and time > g.t0 and low <= g.top and high >= g.bot and not pendingOf(g.dir)
+                g.spent := true
+                models.push(newModel(g))
+
+    if models.size() > 0
+        for i = 0 to models.size() - 1
+            Model m = models.get(i)
+            int d = m.dir
+            if m.state == 1
+                if m.g.dead
+                    drop(m, "gap closed")
+                else if bar_index - m.tagBar > modelBars
+                    drop(m, "no divergence")
+                else
+                    bool hit1 = d == 1 ? smtBull1 : smtBear1
+                    bool hit2 = d == 1 ? smtBull2 : smtBear2
+                    if (hit1 or hit2) and low <= m.g.top and high >= m.g.bot
+                        stageSmt(m, hit1 ? 1 : 2)
+                        ev.tag := true
+            if m.state == 2
+                bool iv = m.pIdx == 1 ? inv1 : inv2
+                float pH = m.pIdx == 1 ? o1H : o2H
+                float pL = m.pIdx == 1 ? o1L : o2L
+                bool resolved = bar_index > m.smtBar and (d == 1 ? (iv ? pH > m.pRef : pL < m.pRef) : (iv ? pL < m.pRef : pH > m.pRef))
+                if m.g.dead
+                    drop(m, "gap closed")
+                else if resolved
+                    drop(m, "pair swept too")
+                else if bar_index - m.smtBar > cisdBars
+                    drop(m, "no close")
+                else
+                    m.exPx := d == 1 ? math.min(m.exPx, low) : math.max(m.exPx, high)
+                    bool strong = d == 1 ? (close > open and close - open >= cisdBody * atrV) : (close < open and open - close >= cisdBody * atrV)
+                    bool engulf = d == 1 ? close > dnOpen : close < upOpen
+                    if strong and engulf
+                        if inSess
+                            stageOb(m)
+                            ev.active := true
+                        else
+                            drop(m, "outside session")
+            if m.state == 3 and bar_index > m.obBar
+                bool rv = d == 1 ? low <= m.obLvl : high >= m.obLvl
+                if rv
+                    m.rev := true
+                for [j, px] in m.projPx
+                    if not m.projHit.get(j) and (d == 1 ? high >= px : low <= px)
+                        m.projHit.set(j, true)
+                        m.mkT.push(time)
+                        m.mkK.push(m.rev ? 1 : 3)
+                        ev.proj := true
+                bool erlHit = not na(m.erl) and (d == 1 ? high >= m.erl : low <= m.erl)
+                bool bad = d == 1 ? close < m.obLo : close > m.obHi
+                if erlHit
+                    m.mkT.push(time)
+                    m.mkK.push(m.rev ? 2 : 4)
+                    m.state := 4
+                    m.endT := time
+                    ev.erl := true
+                else if bad
+                    m.mkT.push(time)
+                    m.mkK.push(5)
+                    m.state := 5
+                    m.endT := time
+                else if bar_index - m.obBar > liveBars
+                    m.state := 4
+                    m.endT := time
+
+    int nFin = 0
+    int nDrop = 0
+    if models.size() > 0
+        for i = models.size() - 1 to 0
+            int s = models.get(i).state
+            if s == 4 or s == 5
+                nFin += 1
+                if nFin > 40
+                    models.remove(i)
+            else if s == 0
+                nDrop += 1
+                if nDrop > 20
+                    models.remove(i)
+
+    if close < open
+        dnOpen := open
+    if close > open
+        upOpen := open
+
+int amMin = amdMode == "90m" ? 90 : 360
+float amPh = amMin / 3.0
+int amSince = ((hour(time, NY) * 60 + minute(time, NY) - 1080 + 1440) % 1440) % amMin
+int amIdx = int(math.floor(amSince / amPh))
+int amStart = time - int((amSince - amIdx * amPh) * 60000) - second(time, NY) * 1000
+bool amOk = showAmd and chartSec <= amMin * 20
+
+if barstate.isconfirmed and amOk
+    if amT.size() == 0 or amT.last() != amStart
+        amT.push(amStart)
+        amP.push(amIdx)
+        amH.push(high)
+        amL.push(low)
+        if amT.size() > 24
+            amT.shift()
+            amP.shift()
+            amH.shift()
+            amL.shift()
+    else
+        amH.set(amH.size() - 1, math.max(amH.last(), high))
+        amL.set(amL.size() - 1, math.min(amL.last(), low))
+
+f_tip(Model m) =>
+    (m.dir == 1 ? "Bullish" : "Bearish") + " model\nFVG " + f_px(m.g.bot) + " - " + f_px(m.g.top) + "\nSMT vs " + m.pNm + ", swept " + f_px(m.refPx) + "\nOB " + f_px(m.obLvl) + ", ERL " + f_px(m.erl)
+
+drawGap(Bag b, Gap g, int rt) =>
+    b.boxes.push(box.new(g.t0, g.top, rt, g.bot, xloc = xloc.bar_time, border_color = noFill, bgcolor = gapFill, text = showLabels ? (g.dir == 1 ? "+FVG" : "-FVG") : "", text_color = gapTxt, text_size = txt, text_halign = text.align_center, text_valign = g.dir == 1 ? text.align_bottom : text.align_top, text_font_family = font.family_monospace))
+    if showCe
+        float mid = (g.top + g.bot) / 2
+        b.lines.push(line.new(g.t0, mid, rt, mid, xloc = xloc.bar_time, color = gapTxt, style = line.style_dotted, width = 1))
+    true
+
+drawModel(Bag b, Model m, int xEnd) =>
+    int d = m.dir
+    color c = d == 1 ? longCol : shortCol
+    string sg = d == 1 ? "+" : "-"
+    bool comps = m.state != 5
+    if comps and showFvg and m.g.dead and (not fvgSmt or m.g.smt)
+        drawGap(b, m.g, m.g.endT)
+    if comps and showSmt and not na(m.refT)
+        float edge = d == 1 ? math.min(m.refPx, m.swPx) - m.pad : math.max(m.refPx, m.swPx) + m.pad
+        b.lines.push(line.new(m.refT, m.refPx, m.refT, edge, xloc = xloc.bar_time, color = inkCol, width = 1))
+        b.lines.push(line.new(m.refT, edge, m.smtT, edge, xloc = xloc.bar_time, color = inkCol, width = 1))
+        b.lines.push(line.new(m.smtT, edge, m.smtT, m.swPx, xloc = xloc.bar_time, color = inkCol, width = 1))
+        if showLabels
+            b.labels.push(label.new(m.refT + int((m.smtT - m.refT) / 2), edge, m.pNm, xloc = xloc.bar_time, style = d == 1 ? label.style_label_up : label.style_label_down, color = noFill, textcolor = inkCol, size = txt, text_font_family = font.family_monospace))
+    if comps and showSweep and not na(m.refT)
+        b.lines.push(line.new(m.refT, m.refPx, m.smtT, m.refPx, xloc = xloc.bar_time, color = inkCol, style = line.style_dotted, width = 1))
+    if comps and m.state >= 3 and showOb
+        b.lines.push(line.new(m.obT, m.obLvl, xEnd, m.obLvl, xloc = xloc.bar_time, color = c, width = 2))
+        if showLabels
+            b.labels.push(label.new(xEnd, m.obLvl, sg + "OB", xloc = xloc.bar_time, style = label.style_label_left, color = noFill, textcolor = c, size = txt, tooltip = f_tip(m), text_font_family = font.family_monospace))
+    if comps and m.state >= 3 and showProj
+        for [j, px] in m.projPx
+            b.lines.push(line.new(m.obT - barMs, px, m.obT + barMs, px, xloc = xloc.bar_time, color = c, width = 1))
+            if showLabels
+                b.labels.push(label.new(m.obT, px, sg + str.tostring(projK.get(j), "#.##"), xloc = xloc.bar_time, style = d == 1 ? label.style_label_down : label.style_label_up, color = noFill, textcolor = c, size = txt, text_font_family = font.family_monospace))
+    if comps and m.state >= 3 and showErl and not na(m.erl)
+        b.lines.push(line.new(m.erlT, m.erl, xEnd, m.erl, xloc = xloc.bar_time, color = inkCol, width = 1))
+        if showLabels
+            b.labels.push(label.new(m.erlT, m.erl, "ERL", xloc = xloc.bar_time, style = d == 1 ? label.style_label_down : label.style_label_up, color = noFill, textcolor = inkCol, size = txt, text_font_family = font.family_monospace))
+    if showMarks
+        for [j, t] in m.mkT
+            int k = m.mkK.get(j)
+            color mc = k == 5 ? mkBad : (k == 1 or k == 2) ? mkHit : mkRun
+            string mt = k == 5 ? "×" : (k == 2 or k == 4) ? "◆" : "●"
+            bool above = k == 5 ? d == -1 : d == 1
+            b.labels.push(label.new(t, na, mt, xloc = xloc.bar_time, yloc = above ? yloc.abovebar : yloc.belowbar, style = label.style_none, textcolor = mc, size = txt, text_font_family = font.family_monospace))
+    true
+
+drawDrop(Bag b, Model m) =>
+    b.labels.push(label.new(m.endT, (m.g.top + m.g.bot) / 2, "× " + m.why, xloc = xloc.bar_time, style = label.style_label_left, color = noFill, textcolor = mkBad, size = txt, text_font_family = font.family_monospace))
+    true
+
+if barstate.islast
+    bag.clean()
+    int rightT = time + extBars * barMs
+    if tfOk
+        int shown = 0
+        if showFvg and gaps.size() > 0
+            for i = gaps.size() - 1 to 0
+                Gap g = gaps.get(i)
+                bool inLb = lbMs == 0 or g.t0 >= time - lbMs
+                if shown < fvgKept and inLb and (not fvgSmt or g.smt)
+                    drawGap(bag, g, rightT)
+                    shown += 1
+        int nShown = 0
+        if models.size() > 0
+            for i = models.size() - 1 to 0
+                Model m = models.get(i)
+                bool inLb = lbMs == 0 or m.tagT >= time - lbMs
+                if inLb
+                    if m.state == 2 or m.state == 3
+                        drawModel(bag, m, rightT)
+                    else if (m.state == 4 or m.state == 5) and nShown < history
+                        nShown += 1
+                        drawModel(bag, m, m.endT + 2 * barMs)
+                    else if m.state == 0 and viewMode == "Full"
+                        drawDrop(bag, m)
+    if amOk and amT.size() > 0
+        int j0 = math.max(0, amT.size() - amdKept * 3)
+        for j = j0 to amT.size() - 1
+            int p = amP.get(j)
+            color ac = p == 0 ? amdA : p == 1 ? amdM : amdD
+            string at = p == 0 ? "A" : p == 1 ? "M" : "D"
+            bag.boxes.push(box.new(amT.get(j), amH.get(j), amT.get(j) + int(amPh * 60000), amL.get(j), xloc = xloc.bar_time, border_color = noFill, bgcolor = ac, text = showLabels ? at : "", text_color = inkCol, text_size = txt, text_halign = text.align_left, text_valign = text.align_top, text_font_family = font.family_monospace))
+    if not na(tbl)
+        table.delete(tbl)
+        tbl := na
+    if showTable
+        array<string> rows = array.new<string>()
+        rows.push("Forever Model (" + tfName(ltfTf) + "-" + tfName(htfTf) + ")")
+        rows.push("Bias: " + (bias == "Both" ? "Neutral" : bias))
+        rows.push(p1Ok ? selfSym + " / " + p1Sym + (pairMode == "Auto" ? " (Auto)" : "") + (p2Ok ? " + " + p2Sym : "") : "No SMT pair for " + syminfo.root + ", set SMT pair to Manual")
+        if not tfOk
+            rows.push("Needs a " + tfName(ltfTf) + " chart")
+        if useTime and anyBlk
+            array<string> bl = array.new<string>()
+            if b1on
+                bl.push(array.get(str.split(b1ses, ":"), 0))
+            if b2on
+                bl.push(array.get(str.split(b2ses, ":"), 0))
+            if b3on
+                bl.push(array.get(str.split(b3ses, ":"), 0))
+            if b4on
+                bl.push(array.get(str.split(b4ses, ":"), 0))
+            rows.push(array.join(bl, " | "))
+        rows.push(str.format_time(time, "d MMM yyyy", syminfo.timezone))
+        pos = tableSpot == "Top Right" ? position.top_right : tableSpot == "Bottom Right" ? position.bottom_right : tableSpot == "Top Left" ? position.top_left : position.bottom_left
+        tbl := table.new(pos, 1, rows.size(), bgcolor = tblFill, frame_color = inkCol, frame_width = 1, border_color = inkCol, border_width = 1)
+        for [r, s] in rows
+            table.cell(tbl, 0, r, s, text_color = tblText, text_size = txt, text_halign = text.align_center, text_font_family = font.family_monospace)
+
+alertcondition(ev.tag, "SMT & FVG Tagged", "Forever Model+: SMT at an FVG on {{ticker}} at {{close}}")
+alertcondition(ev.active, "Forever Model Active", "Forever Model+: model active on {{ticker}} at {{close}}")
+alertcondition(ev.proj, "Orderblock Projection Hit", "Forever Model+: OB projection hit on {{ticker}} at {{close}}")
+alertcondition(ev.erl, "External Range Liquidity Hit", "Forever Model+: ERL hit on {{ticker}} at {{close}}")

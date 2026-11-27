@@ -1,0 +1,183 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("IV Walls+", "IVWalls+ | @arleay", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+
+// ---------------- inputs ----------------
+ivMode = input.string("Auto", "IV index", options = ["Auto", "VIX", "VXN", "GVZ", "OVX", "Manual"], group = "Levels", tooltip = "auto picks vxn for nq, vix for es, gvz for gold and ovx for crude. any other symbol needs a pick or manual. the index is read from its previous daily close")
+ivManual = input.float(18.0, "Manual IV (%)", minval = 1.0, maxval = 200.0, group = "Levels", tooltip = "used when the index is set to manual")
+horizonD = input.float(1.0, "Horizon (days)", minval = 0.25, maxval = 30.0, step = 0.25, group = "Levels", tooltip = "1 is one session. calendar days, so the divisor is 365")
+anchorMode = input.string("Session open", "Anchor", options = ["Session open", "Prior close"], group = "Levels", tooltip = "the price every wall is measured from, fixed for the whole session")
+vrp = input.float(0.70, "Realised move scalar", minval = 0.40, maxval = 1.00, step = 0.05, group = "Levels", tooltip = "scales the option-implied move to the move price has actually made. 1.00 is the raw implied move, which runs wide")
+use05 = input.bool(true, "0.5", group = "Levels", inline = "k")
+use10 = input.bool(true, "1.0", group = "Levels", inline = "k")
+use15 = input.bool(false, "1.5", group = "Levels", inline = "k")
+use20 = input.bool(false, "2.0", group = "Levels", inline = "k", tooltip = "walls at these multiples of the expected move above and below the anchor")
+
+daysShown = input.int(3, "Days shown", minval = 1, maxval = 10, group = "Display", tooltip = "this session plus earlier ones. older days are removed from the chart")
+showAnchor = input.bool(true, "Anchor line", group = "Display", inline = "d1")
+showShade = input.bool(false, "Shade", group = "Display", inline = "d1", tooltip = "a faint fill between the anchor and each wall")
+showLabels = input.bool(true, "Labels", group = "Display", inline = "d2")
+showPrices = input.bool(true, "Prices", group = "Display", inline = "d2")
+showPast = input.bool(false, "Labels on past days", group = "Display", tooltip = "off keeps text on the current session only")
+extendBars = input.int(15, "Extend right (bars)", minval = 2, maxval = 200, group = "Display")
+textSize = input.string("Small", "Text", options = ["Tiny", "Small", "Normal", "Large"], group = "Display")
+
+wallStyle = input.string("Dashed", "Walls", options = ["Solid", "Dashed", "Dotted"], group = "Style", inline = "s1")
+wallW = input.int(1, "", minval = 1, maxval = 4, group = "Style", inline = "s1")
+upCol = input.color(#F23645, "Upper", group = "Style", inline = "s2")
+dnCol = input.color(#2962FF, "Lower", group = "Style", inline = "s2")
+anchorCol = input.color(#787B86, "Anchor", group = "Style", inline = "s3")
+anchorStyle = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], group = "Style", inline = "s3")
+shadeT = input.int(92, "Shade transparency", minval = 0, maxval = 100, group = "Style")
+
+showPanel = input.bool(true, "Panel", group = "Panel", inline = "t")
+panelSpot = input.string("Top Right", "", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = "Panel", inline = "t")
+panelSize = input.string("Small", "Panel text", options = ["Tiny", "Small", "Normal", "Large"], group = "Panel")
+
+// ---------------- helpers ----------------
+noFill = color.new(color.black, 100)
+grey = #787B86
+txt = textSize == "Tiny" ? size.tiny : textSize == "Small" ? size.small : textSize == "Normal" ? size.normal : size.large
+ptxt = panelSize == "Tiny" ? size.tiny : panelSize == "Small" ? size.small : panelSize == "Normal" ? size.normal : size.large
+
+f_style(string v) => v == "Solid" ? line.style_solid : v == "Dashed" ? line.style_dashed : line.style_dotted
+price(float p) => str.tostring(p, format.mintick)
+
+// ---------------- iv index and anchor ----------------
+string root = syminfo.root
+string autoSym = root == "NQ" or root == "MNQ" or root == "QQQ" ? "CBOE:VXN" : root == "ES" or root == "MES" or root == "SPY" or root == "SPX" ? "CBOE:VIX" : root == "GC" or root == "MGC" or root == "GLD" ? "CBOE:GVZ" : root == "CL" or root == "MCL" or root == "USO" ? "CBOE:OVX" : ""
+string ivSym = ivMode == "Auto" ? autoSym : ivMode == "Manual" ? "" : "CBOE:" + ivMode
+bool ivWanted = ivSym != ""
+float ivRaw = request.security(ivWanted ? ivSym : "CBOE:VIX", "D", close[1], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+float ivUse = ivMode == "Manual" ? ivManual : ivWanted ? ivRaw : na
+float dOpen = request.security(syminfo.tickerid, "D", open, lookahead = barmerge.lookahead_on)
+float pdc = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
+
+ivTag() => ivMode == "Manual" ? "manual" : ivWanted ? str.replace_all(ivSym, "CBOE:", "") : "none"
+
+// ---------------- day objects ----------------
+type Day
+    int b0
+    float anchor
+    float iv
+    float em
+    line al
+    array<line> ln
+    array<label> lb
+    array<linefill> fl
+
+addSide(Day d, int sd) =>
+    line prev = d.al
+    color c = sd == 1 ? upCol : dnCol
+    array<float> ks = array.from(0.5, 1.0, 1.5, 2.0)
+    array<bool> onK = array.from(use05, use10, use15, use20)
+    for i = 0 to 3
+        if onK.get(i)
+            float k = ks.get(i)
+            float px = math.round_to_mintick(d.anchor + sd * k * d.em)
+            line wl = line.new(d.b0, px, d.b0 + 1, px, color = c, style = f_style(wallStyle), width = wallW)
+            d.ln.push(wl)
+            if showLabels
+                string tag = (sd == 1 ? "+" : "-") + str.tostring(k, "0.0") + (showPrices ? " " + price(px) : "")
+                d.lb.push(label.new(d.b0 + 1, px, tag, style = label.style_label_left, color = noFill, textcolor = c, size = txt))
+            if showShade
+                d.fl.push(linefill.new(prev, wl, color.new(c, shadeT)))
+            prev := wl
+    true
+
+makeDay() =>
+    float a = anchorMode == "Session open" ? dOpen : pdc
+    bool ok = not na(a) and not na(ivUse) and ivUse > 0
+    Day d = Day.new()
+    d.b0 := bar_index
+    d.anchor := a
+    d.iv := ivUse
+    d.em := ok ? a * (ivUse / 100.0) * math.sqrt(horizonD / 365.0) * vrp : na
+    d.ln := array.new<line>()
+    d.lb := array.new<label>()
+    d.fl := array.new<linefill>()
+    if ok
+        d.al := line.new(bar_index, a, bar_index + 1, a, color = showAnchor ? anchorCol : noFill, style = f_style(anchorStyle), width = 1)
+        if showAnchor and showLabels
+            d.lb.push(label.new(bar_index + 1, a, (anchorMode == "Session open" ? "open" : "close") + (showPrices ? " " + price(a) : ""), style = label.style_label_left, color = noFill, textcolor = anchorCol, size = txt))
+        addSide(d, 1)
+        addSide(d, -1)
+    d
+
+stretch(Day d, int x2) =>
+    if not na(d.al)
+        d.al.set_x2(x2)
+        for wl in d.ln
+            wl.set_x2(x2)
+        for t in d.lb
+            t.set_x(x2)
+    true
+
+endDay(Day d, int x2) =>
+    stretch(d, x2)
+    if not showPast
+        for t in d.lb
+            t.delete()
+        d.lb.clear()
+    true
+
+dropDay(Day d) =>
+    for f in d.fl
+        f.delete()
+    for wl in d.ln
+        wl.delete()
+    for t in d.lb
+        t.delete()
+    if not na(d.al)
+        d.al.delete()
+    true
+
+// ---------------- session roll ----------------
+var array<Day> days = array.new<Day>()
+bool chg = timeframe.change("D")
+bool newSess = timeframe.isintraday and (chg or barstate.isfirst)
+
+if newSess
+    if days.size() > 0
+        endDay(days.last(), bar_index - 1)
+    days.push(makeDay())
+    while days.size() > daysShown
+        dropDay(days.shift())
+
+if barstate.islast and days.size() > 0
+    stretch(days.last(), bar_index + extendBars)
+
+// ---------------- panel ----------------
+var table board = table.new(panelSpot == "Top Right" ? position.top_right : panelSpot == "Bottom Right" ? position.bottom_right : panelSpot == "Top Left" ? position.top_left : position.bottom_left, 2, 5, border_width = 0)
+
+row(int r, string k, string v, string tip) =>
+    table.cell(board, 0, r, k, text_color = color.new(chart.fg_color, 50), text_size = ptxt, text_font_family = font.family_monospace, text_halign = text.align_left)
+    table.cell(board, 1, r, v, text_color = chart.fg_color, bgcolor = color.new(grey, 90), text_size = ptxt, text_font_family = font.family_monospace, text_halign = text.align_left, tooltip = tip)
+    true
+
+if barstate.islast and showPanel
+    table.clear(board, 0, 0, 1, 4)
+    table.cell(board, 0, 0, "IV Walls+" + MARK, text_color = chart.fg_color, text_size = ptxt, text_font_family = font.family_monospace, text_halign = text.align_left)
+    table.cell(board, 1, 0, "range, not direction", text_color = color.new(chart.fg_color, 50), text_size = ptxt, text_font_family = font.family_monospace, text_halign = text.align_left)
+    string ivTxt = "-"
+    string emTxt = "-"
+    string ancTxt = "-"
+    if not timeframe.isintraday
+        ivTxt := "intraday charts only"
+    else if days.size() > 0
+        Day d = days.last()
+        if na(d.em)
+            ivTxt := "unavailable · pick an index or manual"
+        else
+            ivTxt := ivTag() + " " + str.tostring(d.iv, "0.0") + "%"
+            emTxt := "±" + str.tostring(d.em, "0.0") + " pts · " + str.tostring(d.em / d.anchor * 100.0, "0.00") + "%"
+        ancTxt := na(d.anchor) ? "-" : price(d.anchor) + " · " + anchorMode
+    row(1, "IV", ivTxt, "implied volatility index, read from its previous daily close")
+    row(2, "Move", emTxt, "one standard expected move for the horizon, in points and as a share of the anchor, after the realised move scalar")
+    row(3, "Anchor", ancTxt, "the price every wall is measured from")
+    row(4, "Credit", "free · " + HANDLE + " on X", CR)

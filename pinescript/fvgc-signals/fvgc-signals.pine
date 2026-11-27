@@ -1,0 +1,403 @@
+//@version=6
+indicator("FVGC Signals R+", shorttitle="FVGC+", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=100, max_bars_back=5000)
+
+type FvgSetup
+    int side
+    int formedBar
+    int formedTime
+    float top
+    float bottom
+    bool tapped
+    int tapBar
+    float tapExtreme
+    int entries
+    int lastEntryTime
+
+type TradePlan
+    line targetLine
+    line stopLine
+    line breakEvenLine
+    label targetLabel
+    label stopLabel
+    label breakEvenLabel
+    label signalNote
+    int side
+    int createdBar
+    int createdTime
+    float entry
+    float stop
+    float target
+    float breakEvenTrigger
+    bool breakEvenActive
+    bool closed
+
+f_style(string choice) =>
+    choice == "Dotted" ? line.style_dotted : choice == "Dashed" ? line.style_dashed : line.style_solid
+
+f_labelSize(string choice) =>
+    choice == "Tiny" ? size.tiny : choice == "Small" ? size.small : choice == "Large" ? size.large : choice == "Huge" ? size.huge : size.normal
+
+f_latestBearGap(int barsBack) =>
+    float gapTop = na
+    float gapBottom = na
+    for i = 1 to barsBack
+        if na(gapTop) and high[i] < low[i + 2]
+            gapTop := low[i + 2]
+            gapBottom := high[i]
+    [gapTop, gapBottom]
+
+f_latestBullGap(int barsBack) =>
+    float gapTop = na
+    float gapBottom = na
+    for i = 1 to barsBack
+        if na(gapTop) and low[i] > high[i + 2]
+            gapTop := low[i]
+            gapBottom := high[i + 2]
+    [gapTop, gapBottom]
+
+f_stopPrice(int side, float entryPrice, float seedExtreme, float atrValue, float tickSize, float currentLow, float currentHigh, string stopMode, float atrMultiple, float fixedPoints, int bufferTicks) =>
+    float structureStop = side == 1 ? math.min(seedExtreme, currentLow) - tickSize * bufferTicks : math.max(seedExtreme, currentHigh) + tickSize * bufferTicks
+    float atrStop = side == 1 ? entryPrice - atrValue * atrMultiple : entryPrice + atrValue * atrMultiple
+    float fixedStop = side == 1 ? entryPrice - fixedPoints : entryPrice + fixedPoints
+    stopMode == "Structure" ? structureStop : stopMode == "Fixed" ? fixedStop : atrStop
+
+f_targetPrice(int side, float entryPrice, float risk, float bearGapBottom, float bullGapTop, string selectedMode, bool isNq, float rrMultiple, float fixedPoints) =>
+    string targetModeResolved = selectedMode == "Auto" ? (isNq ? "2m Gap" : "R Multiple") : selectedMode
+    float gapTarget = na
+    if side == 1 and not na(bearGapBottom) and bearGapBottom > entryPrice
+        gapTarget := bearGapBottom
+    if side == -1 and not na(bullGapTop) and bullGapTop < entryPrice
+        gapTarget := bullGapTop
+    float rrTarget = entryPrice + side * risk * rrMultiple
+    float fixedTarget = entryPrice + side * fixedPoints
+    float targetPrice = targetModeResolved == "Fixed Points" ? fixedTarget : targetModeResolved == "2m Gap" and not na(gapTarget) ? gapTarget : rrTarget
+    bool usedGap = targetModeResolved == "2m Gap" and not na(gapTarget)
+    [targetPrice, usedGap, targetModeResolved]
+
+f_deletePlan(TradePlan plan) =>
+    if not na(plan.targetLine)
+        line.delete(plan.targetLine)
+    if not na(plan.stopLine)
+        line.delete(plan.stopLine)
+    if not na(plan.breakEvenLine)
+        line.delete(plan.breakEvenLine)
+    if not na(plan.targetLabel)
+        label.delete(plan.targetLabel)
+    if not na(plan.stopLabel)
+        label.delete(plan.stopLabel)
+    if not na(plan.breakEvenLabel)
+        label.delete(plan.breakEvenLabel)
+    if not na(plan.signalNote)
+        label.delete(plan.signalNote)
+
+groupAppearance = "Appearance"
+appearancePreset = input.string("Default", "Preset", options=["Default", "Clean"], group=groupAppearance)
+showLongSignals = input.bool(true, "Show Long Arrows", group=groupAppearance, inline="signals")
+showShortSignals = input.bool(true, "Show Short Arrows", group=groupAppearance, inline="signals")
+arrowSize = input.string("Small", "Arrow Size", options=["Tiny", "Small", "Normal", "Large"], group=groupAppearance)
+longSignalColorInput = input.color(color.rgb(47, 170, 98), "Long Signal", group=groupAppearance, inline="signalColors")
+shortSignalColorInput = input.color(color.rgb(235, 60, 75), "Short Signal", group=groupAppearance, inline="signalColors")
+showSignalTooltip = input.bool(true, "Signal Trade Note", group=groupAppearance)
+
+groupSessions = "Trading Windows"
+sessionTimezone = input.string("America/New_York", "Timezone", group=groupSessions)
+useWindow1 = input.bool(true, "Window 1", group=groupSessions, inline="w1")
+window1 = input.session("0930-1130", "", group=groupSessions, inline="w1")
+useWindow2 = input.bool(false, "Window 2", group=groupSessions, inline="w2")
+window2 = input.session("1300-1500", "", group=groupSessions, inline="w2")
+useWindow3 = input.bool(false, "Window 3", group=groupSessions, inline="w3")
+window3 = input.session("1500-1600", "", group=groupSessions, inline="w3")
+timeframeLimit = input.string("30 minutes", "Timeframe Limit", options=["No Limit", "1 minute", "2 minutes", "5 minutes", "15 minutes", "30 minutes"], group=groupSessions)
+lookbackPeriod = input.string("1 Week", "Lookback Period", options=["1 Day", "1 Week", "1 Month", "Max"], group=groupSessions)
+waitForClose = input.bool(true, "Wait for Close", group=groupSessions)
+
+groupModel = "Signal Model"
+confirmationModel = input.string("BOS only", "Confirmation Model", options=["BOS only", "IFVG only", "BOS or IFVG", "BOS and IFVG"], group=groupModel)
+bosLookback = input.int(3, "BOS Lookback Bars", minval=1, maxval=20, group=groupModel)
+opposingGapLookback = input.int(30, "Opposing FVG Lookback", minval=3, maxval=200, group=groupModel)
+useOpposingFvgFilter = input.bool(true, "Opposing FVG Safety", group=groupModel)
+allowMidpointOverride = input.bool(true, "Allow 50% Midpoint Override", group=groupModel)
+failToCloseMode = input.string("Midpoint clearance", "Fail-to-Close Guard", options=["Off", "Block inside", "Midpoint clearance", "Full clearance"], group=groupModel)
+useDistanceCap = input.bool(true, "Engulf Distance Cap", group=groupModel)
+useVolatilityOverride = input.bool(true, "Volatility Override", group=groupModel)
+manualDistanceCap = input.float(30.0, "Manual Distance Cap (points)", minval=0.0, step=0.25, group=groupModel)
+atrDistanceMultiple = input.float(1.5, "ATR Distance Multiple", minval=0.1, maxval=10.0, step=0.1, group=groupModel)
+minimumGapTicks = input.int(1, "Minimum FVG Size (ticks)", minval=0, maxval=100, group=groupModel)
+setupWindowMinutes = input.int(120, "Setup Window (minutes)", minval=1, maxval=1440, group=groupModel)
+oneAndDone = input.bool(true, "One-and-Done Per FVG", group=groupModel)
+maxEntriesPerFvg = input.int(2, "Entries per FVG", minval=1, maxval=10, group=groupModel)
+entryCooldownMinutes = input.int(5, "Entry Cooldown (minutes)", minval=0, maxval=240, group=groupModel)
+
+groupManagement = "Trade Management"
+showTradePlans = input.bool(true, "Show Trade Plans", group=groupManagement)
+showTarget = input.bool(true, "Show Target", group=groupManagement, inline="plan")
+showStop = input.bool(true, "Show Stop", group=groupManagement, inline="plan")
+showBreakEven = input.bool(true, "Show Break-Even", group=groupManagement, inline="plan")
+showPointLabels = input.bool(true, "Show Point Labels", group=groupManagement)
+targetMode = input.string("Auto", "Target Mode", options=["Auto", "2m Gap", "R Multiple", "Fixed Points"], group=groupManagement)
+targetGapTimeframe = input.timeframe("2", "Gap Target Timeframe", group=groupManagement)
+targetRMultiple = input.float(1.5, "Risk Multiple", minval=0.25, maxval=10.0, step=0.25, group=groupManagement)
+fixedTargetPoints = input.float(20.0, "Fixed Target (points)", minval=0.25, step=0.25, group=groupManagement)
+marketProfile = input.string("Auto", "Market Profile", options=["Auto", "Index Futures", "Gold", "Forex", "Other"], group=groupManagement)
+stopMode = input.string("Auto", "Stop Logic", options=["Auto", "Structure", "ATR", "Fixed"], group=groupManagement)
+manualAtrMultiple = input.float(1.25, "Manual ATR Multiple", minval=0.1, maxval=10.0, step=0.05, group=groupManagement)
+fixedStopPoints = input.float(15.0, "Fixed Stop (points)", minval=0.25, step=0.25, group=groupManagement)
+structureBufferTicks = input.int(2, "Structure Buffer (ticks)", minval=0, maxval=100, group=groupManagement)
+breakEvenAtR = input.float(1.0, "Move to Break-Even at R", minval=0.25, maxval=10.0, step=0.25, group=groupManagement)
+managementBars = input.int(20, "Line Length (bars)", minval=2, maxval=200, group=groupManagement)
+planLifetimeMinutes = input.int(120, "Plan Lifetime (minutes)", minval=1, maxval=1440, group=groupManagement)
+maxVisiblePlans = input.int(5, "Max Visible Plans", minval=1, maxval=30, group=groupManagement)
+targetLineStyle = input.string("Solid", "Target Style", options=["Dotted", "Dashed", "Solid"], group=groupManagement, inline="targetLine")
+targetLineWidth = input.int(1, "Width", minval=1, maxval=4, group=groupManagement, inline="targetLine")
+targetLabelSize = input.string("Small", "Label Size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=groupManagement, inline="targetLabel")
+targetColorInput = input.color(color.rgb(42, 173, 103), "Color", group=groupManagement, inline="targetLabel")
+stopLineStyle = input.string("Solid", "Stop Style", options=["Dotted", "Dashed", "Solid"], group=groupManagement, inline="stopLine")
+stopLineWidth = input.int(1, "Width", minval=1, maxval=4, group=groupManagement, inline="stopLine")
+stopLabelSize = input.string("Small", "Label Size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=groupManagement, inline="stopLabel")
+stopColorInput = input.color(color.rgb(224, 65, 76), "Color", group=groupManagement, inline="stopLabel")
+breakEvenLineStyle = input.string("Dashed", "Break-Even Style", options=["Dotted", "Dashed", "Solid"], group=groupManagement, inline="beLine")
+breakEvenLineWidth = input.int(1, "Width", minval=1, maxval=4, group=groupManagement, inline="beLine")
+breakEvenLabelSize = input.string("Small", "Label Size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=groupManagement, inline="beLabel")
+breakEvenColorInput = input.color(color.rgb(132, 104, 190), "Color", group=groupManagement, inline="beLabel")
+
+groupIntensity = "Opening Range Intensity"
+showIntensity = input.bool(false, "Show 09:30–11:30 Intensity", group=groupIntensity)
+intensityLookbackDays = input.int(20, "Average Opening Ranges", minval=5, maxval=60, group=groupIntensity)
+
+bool isGoldSymbol = syminfo.root == "GC" or syminfo.root == "MGC" or str.contains(str.upper(syminfo.ticker), "XAU")
+bool isForexSymbol = syminfo.type == "forex"
+bool isIndexSymbol = syminfo.type == "index" or syminfo.root == "NQ" or syminfo.root == "MNQ" or syminfo.root == "ES" or syminfo.root == "MES" or syminfo.root == "YM" or syminfo.root == "MYM" or syminfo.root == "RTY" or syminfo.root == "M2K"
+bool isNqSymbol = syminfo.root == "NQ" or syminfo.root == "MNQ"
+string autoMarket = isGoldSymbol ? "Gold" : isForexSymbol ? "Forex" : isIndexSymbol ? "Index Futures" : "Other"
+string resolvedMarket = marketProfile == "Auto" ? autoMarket : marketProfile
+string resolvedStopMode = stopMode == "Auto" ? (resolvedMarket == "Index Futures" ? "Structure" : "ATR") : stopMode
+float resolvedAtrMultiple = stopMode == "Auto" and resolvedMarket == "Gold" ? 1.5 : stopMode == "Auto" and resolvedMarket == "Forex" ? 1.0 : stopMode == "Auto" and resolvedMarket == "Index Futures" ? 1.25 : manualAtrMultiple
+
+float chartSeconds = timeframe.in_seconds()
+float maximumSeconds = timeframeLimit == "1 minute" ? 60.0 : timeframeLimit == "2 minutes" ? 120.0 : timeframeLimit == "5 minutes" ? 300.0 : timeframeLimit == "15 minutes" ? 900.0 : timeframeLimit == "30 minutes" ? 1800.0 : na
+bool intradayVisualsAllowed = timeframeLimit == "No Limit" or not na(chartSeconds) and chartSeconds <= maximumSeconds
+bool intensityTimeframeAllowed = not na(chartSeconds) and chartSeconds <= 60.0
+int lookbackMilliseconds = lookbackPeriod == "1 Day" ? 86400000 : lookbackPeriod == "1 Week" ? 604800000 : lookbackPeriod == "1 Month" ? 2592000000 : 0
+int lookbackStart = last_bar_time - lookbackMilliseconds
+bool inLookback = lookbackPeriod == "Max" or time >= lookbackStart
+bool inWindow1 = useWindow1 and not na(time(timeframe.period, window1, sessionTimezone))
+bool inWindow2 = useWindow2 and not na(time(timeframe.period, window2, sessionTimezone))
+bool inWindow3 = useWindow3 and not na(time(timeframe.period, window3, sessionTimezone))
+bool inTradingWindow = inWindow1 or inWindow2 or inWindow3
+bool signalBarAllowed = not waitForClose or barstate.isconfirmed
+float atr = ta.atr(14)
+float safeAtr = na(atr) ? syminfo.mintick * 10.0 : atr
+float autoDistanceCap = na(chartSeconds) ? safeAtr * 1.5 : chartSeconds <= 30.0 ? 20.0 : chartSeconds <= 60.0 ? 30.0 : chartSeconds <= 120.0 ? 45.0 : safeAtr * 2.0
+float effectiveDistanceCap = useVolatilityOverride ? math.max(autoDistanceCap, safeAtr * atrDistanceMultiple) : manualDistanceCap
+
+[recentBearTop, recentBearBottom] = f_latestBearGap(opposingGapLookback)
+[recentBullTop, recentBullBottom] = f_latestBullGap(opposingGapLookback)
+[targetBearBottom, targetBullTop] = request.security(
+     syminfo.tickerid,
+     targetGapTimeframe,
+     [ta.valuewhen(high < low[2], high, 0)[1], ta.valuewhen(low > high[2], low, 0)[1]],
+     gaps=barmerge.gaps_off,
+     lookahead=barmerge.lookahead_on)
+
+bool bullishEngulf = close > open and close[1] < open[1] and open <= close[1] and close >= open[1]
+bool bearishEngulf = close < open and close[1] > open[1] and open >= close[1] and close <= open[1]
+bool bullishBos = close > ta.highest(high[1], bosLookback)
+bool bearishBos = close < ta.lowest(low[1], bosLookback)
+bool bullishIfvg = not na(recentBearTop) and close > recentBearTop and close[1] <= recentBearTop
+bool bearishIfvg = not na(recentBullBottom) and close < recentBullBottom and close[1] >= recentBullBottom
+bool bullishModelPass = confirmationModel == "BOS only" ? bullishBos : confirmationModel == "IFVG only" ? bullishIfvg : confirmationModel == "BOS or IFVG" ? bullishBos or bullishIfvg : bullishBos and bullishIfvg
+bool bearishModelPass = confirmationModel == "BOS only" ? bearishBos : confirmationModel == "IFVG only" ? bearishIfvg : confirmationModel == "BOS or IFVG" ? bearishBos or bearishIfvg : bearishBos and bearishIfvg
+
+float bullishOppMid = not na(recentBearTop) and not na(recentBearBottom) ? (recentBearTop + recentBearBottom) * 0.5 : na
+float bearishOppMid = not na(recentBullTop) and not na(recentBullBottom) ? (recentBullTop + recentBullBottom) * 0.5 : na
+bool bullishOppTouch = not na(recentBearTop) and high >= recentBearBottom and low <= recentBearTop
+bool bearishOppTouch = not na(recentBullTop) and high >= recentBullBottom and low <= recentBullTop
+bool bullishCloseInsideOpp = bullishOppTouch and close >= recentBearBottom and close <= recentBearTop
+bool bearishCloseInsideOpp = bearishOppTouch and close >= recentBullBottom and close <= recentBullTop
+bool bullishPassedMid = not na(bullishOppMid) and close > bullishOppMid
+bool bearishPassedMid = not na(bearishOppMid) and close < bearishOppMid
+bool bullishPassedFarEdge = not na(recentBearTop) and close > recentBearTop
+bool bearishPassedFarEdge = not na(recentBullBottom) and close < recentBullBottom
+bool bullishOppSafetyPass = not useOpposingFvgFilter or not bullishOppTouch or not bullishCloseInsideOpp or allowMidpointOverride and bullishPassedMid
+bool bearishOppSafetyPass = not useOpposingFvgFilter or not bearishOppTouch or not bearishCloseInsideOpp or allowMidpointOverride and bearishPassedMid
+bool bullishFtcPass = failToCloseMode == "Off" or not bullishOppTouch or failToCloseMode == "Block inside" and not bullishCloseInsideOpp or failToCloseMode == "Midpoint clearance" and bullishPassedMid or failToCloseMode == "Full clearance" and bullishPassedFarEdge
+bool bearishFtcPass = failToCloseMode == "Off" or not bearishOppTouch or failToCloseMode == "Block inside" and not bearishCloseInsideOpp or failToCloseMode == "Midpoint clearance" and bearishPassedMid or failToCloseMode == "Full clearance" and bearishPassedFarEdge
+
+var array<FvgSetup> setups = array.new<FvgSetup>()
+var array<TradePlan> plans = array.new<TradePlan>()
+var array<float> priorOpeningRanges = array.new<float>()
+var float openingRangeHigh = na
+var float openingRangeLow = na
+var int dailyIntensity = 0
+
+bool bullishFvg = not na(high[2]) and low > high[2] and low - high[2] >= syminfo.mintick * minimumGapTicks
+bool bearishFvg = not na(low[2]) and high < low[2] and low[2] - high >= syminfo.mintick * minimumGapTicks
+if barstate.isconfirmed and inLookback and bullishFvg
+    array.push(setups, FvgSetup.new(1, bar_index, time, low, high[2], false, na, na, 0, na))
+if barstate.isconfirmed and inLookback and bearishFvg
+    array.push(setups, FvgSetup.new(-1, bar_index, time, low[2], high, false, na, na, 0, na))
+while array.size(setups) > 200
+    array.remove(setups, 0)
+
+bool longSignal = false
+bool shortSignal = false
+float longSeedExtreme = na
+float shortSeedExtreme = na
+int setupIndex = array.size(setups) - 1
+while setupIndex >= 0
+    FvgSetup setup = array.get(setups, setupIndex)
+    bool tooOld = time - setup.formedTime > setupWindowMinutes * 60 * 1000 or not inLookback
+    bool tradedThrough = setup.side == 1 ? low < setup.bottom : high > setup.top
+    bool overlapsGap = high >= setup.bottom and low <= setup.top
+    bool shouldRemove = tooOld or tradedThrough
+    if not shouldRemove
+        if not setup.tapped and bar_index > setup.formedBar and overlapsGap and barstate.isconfirmed
+            setup.tapped := true
+            setup.tapBar := bar_index
+            setup.tapExtreme := setup.side == 1 ? low : high
+        else if setup.tapped and bar_index > setup.tapBar and inTradingWindow and signalBarAllowed
+            float gapDistance = setup.side == 1 ? math.max(0.0, close - setup.top) : math.max(0.0, setup.bottom - close)
+            bool distancePass = not useDistanceCap or gapDistance <= effectiveDistanceCap
+            int entryLimit = oneAndDone ? 1 : maxEntriesPerFvg
+            bool cooldownPass = na(setup.lastEntryTime) or time - setup.lastEntryTime >= entryCooldownMinutes * 60 * 1000
+            bool engulfPass = setup.side == 1 ? bullishEngulf : bearishEngulf
+            bool modelPass = setup.side == 1 ? bullishModelPass : bearishModelPass
+            bool opposingPass = setup.side == 1 ? bullishOppSafetyPass : bearishOppSafetyPass
+            bool failToClosePass = setup.side == 1 ? bullishFtcPass : bearishFtcPass
+            bool trigger = engulfPass and modelPass and opposingPass and failToClosePass and distancePass and setup.entries < entryLimit and cooldownPass
+            if trigger
+                if setup.side == 1 and not longSignal
+                    longSignal := true
+                    longSeedExtreme := setup.tapExtreme
+                if setup.side == -1 and not shortSignal
+                    shortSignal := true
+                    shortSeedExtreme := setup.tapExtreme
+                setup.entries += 1
+                setup.lastEntryTime := time
+                if setup.entries >= entryLimit
+                    shouldRemove := true
+    if shouldRemove
+        array.remove(setups, setupIndex)
+    setupIndex -= 1
+
+bool openingRangeWindow = not na(time(timeframe.period, "0930-0935", sessionTimezone))
+bool openingRangeEnded = not openingRangeWindow and openingRangeWindow[1]
+if openingRangeWindow and not openingRangeWindow[1]
+    openingRangeHigh := high
+    openingRangeLow := low
+    dailyIntensity := 0
+else if openingRangeWindow
+    openingRangeHigh := math.max(openingRangeHigh, high)
+    openingRangeLow := math.min(openingRangeLow, low)
+if openingRangeEnded and not na(openingRangeHigh) and not na(openingRangeLow)
+    float todayOpeningRange = openingRangeHigh - openingRangeLow
+    float averageOpeningRange = na
+    if array.size(priorOpeningRanges) > 0
+        float rangeSum = 0.0
+        for rangeIndex = 0 to array.size(priorOpeningRanges) - 1
+            rangeSum += array.get(priorOpeningRanges, rangeIndex)
+        averageOpeningRange := rangeSum / array.size(priorOpeningRanges)
+    float intensityRatio = not na(averageOpeningRange) and averageOpeningRange > 0.0 ? todayOpeningRange / averageOpeningRange : na
+    dailyIntensity := na(intensityRatio) ? 0 : intensityRatio >= 1.25 ? 1 : intensityRatio <= 0.75 ? -1 : 0
+    array.push(priorOpeningRanges, todayOpeningRange)
+    while array.size(priorOpeningRanges) > intensityLookbackDays
+        array.shift(priorOpeningRanges)
+color intensityColor = showIntensity and appearancePreset != "Clean" and intradayVisualsAllowed and intensityTimeframeAllowed and isNqSymbol and inTradingWindow and dailyIntensity != 0 ? dailyIntensity > 0 ? color.new(color.orange, 92) : color.new(color.blue, 93) : na
+bgcolor(intensityColor, title="Opening Range Intensity")
+
+color cleanColor = color.black
+color longSignalColor = appearancePreset == "Clean" ? cleanColor : longSignalColorInput
+color shortSignalColor = appearancePreset == "Clean" ? cleanColor : shortSignalColorInput
+color targetColor = appearancePreset == "Clean" ? cleanColor : targetColorInput
+color stopColor = appearancePreset == "Clean" ? cleanColor : stopColorInput
+color breakEvenColor = appearancePreset == "Clean" ? cleanColor : breakEvenColorInput
+plotshape(showLongSignals and longSignal and arrowSize == "Tiny", title="FVGC Signals+ — Long Tiny", style=shape.triangleup, location=location.belowbar, color=longSignalColor, size=size.tiny)
+plotshape(showLongSignals and longSignal and arrowSize == "Small", title="FVGC Signals+ — Long Small", style=shape.triangleup, location=location.belowbar, color=longSignalColor, size=size.small)
+plotshape(showLongSignals and longSignal and arrowSize == "Normal", title="FVGC Signals+ — Long Normal", style=shape.triangleup, location=location.belowbar, color=longSignalColor, size=size.normal)
+plotshape(showLongSignals and longSignal and arrowSize == "Large", title="FVGC Signals+ — Long Large", style=shape.triangleup, location=location.belowbar, color=longSignalColor, size=size.large)
+plotshape(showShortSignals and shortSignal and arrowSize == "Tiny", title="FVGC Signals+ — Short Tiny", style=shape.triangledown, location=location.abovebar, color=shortSignalColor, size=size.tiny)
+plotshape(showShortSignals and shortSignal and arrowSize == "Small", title="FVGC Signals+ — Short Small", style=shape.triangledown, location=location.abovebar, color=shortSignalColor, size=size.small)
+plotshape(showShortSignals and shortSignal and arrowSize == "Normal", title="FVGC Signals+ — Short Normal", style=shape.triangledown, location=location.abovebar, color=shortSignalColor, size=size.normal)
+plotshape(showShortSignals and shortSignal and arrowSize == "Large", title="FVGC Signals+ — Short Large", style=shape.triangledown, location=location.abovebar, color=shortSignalColor, size=size.large)
+
+if array.size(plans) > 0
+    int planIndex = array.size(plans) - 1
+    while planIndex >= 0
+        TradePlan plan = array.get(plans, planIndex)
+        if not plan.closed
+            if bar_index > plan.createdBar
+                bool targetTouched = plan.side == 1 ? high >= plan.target : low <= plan.target
+                bool breakEvenWasActive = plan.breakEvenActive
+                float stopAtBarStart = breakEvenWasActive ? plan.entry : plan.stop
+                bool stopTouched = plan.side == 1 ? low <= stopAtBarStart : high >= stopAtBarStart
+                bool breakEvenTouched = not breakEvenWasActive and (plan.side == 1 ? close >= plan.breakEvenTrigger : close <= plan.breakEvenTrigger)
+                bool planExpired = time - plan.createdTime >= planLifetimeMinutes * 60 * 1000
+                if breakEvenTouched and not stopTouched
+                    plan.breakEvenActive := true
+                    if not na(plan.breakEvenLine)
+                        line.set_color(plan.breakEvenLine, breakEvenColor)
+                    if not na(plan.breakEvenLabel)
+                        label.set_textcolor(plan.breakEvenLabel, breakEvenColor)
+                if stopTouched or targetTouched or planExpired
+                    plan.closed := true
+                    string outcome = stopTouched and targetTouched ? "BOTH*" : targetTouched ? "TP" : stopTouched ? breakEvenWasActive ? "BE" : "SL" : "EXP"
+                    if not na(plan.targetLine)
+                        line.set_x2(plan.targetLine, bar_index)
+                    if not na(plan.stopLine)
+                        line.set_x2(plan.stopLine, bar_index)
+                    if not na(plan.breakEvenLine) and plan.breakEvenActive
+                        line.set_x2(plan.breakEvenLine, bar_index)
+                    if not na(plan.targetLabel)
+                        label.set_x(plan.targetLabel, bar_index)
+                        label.set_text(plan.targetLabel, showPointLabels ? str.tostring(math.abs(plan.target - plan.entry), format.mintick) + " pts · " + outcome : outcome)
+                    if not na(plan.stopLabel)
+                        label.set_x(plan.stopLabel, bar_index)
+                        label.set_text(plan.stopLabel, showPointLabels ? str.tostring(math.abs(plan.entry - plan.stop), format.mintick) + " pts · " + outcome : outcome)
+                    if not na(plan.breakEvenLabel) and plan.breakEvenActive
+                        label.set_x(plan.breakEvenLabel, bar_index)
+                        label.set_text(plan.breakEvenLabel, "BE")
+            if not plan.closed
+                int rightBar = bar_index + managementBars
+                if not na(plan.targetLine)
+                    line.set_x2(plan.targetLine, rightBar)
+                if not na(plan.stopLine)
+                    line.set_x2(plan.stopLine, rightBar)
+                if not na(plan.breakEvenLine)
+                    line.set_x2(plan.breakEvenLine, rightBar)
+                if not na(plan.targetLabel)
+                    label.set_x(plan.targetLabel, rightBar)
+                if not na(plan.stopLabel)
+                    label.set_x(plan.stopLabel, rightBar)
+                if not na(plan.breakEvenLabel)
+                    label.set_x(plan.breakEvenLabel, rightBar)
+        planIndex -= 1
+
+if longSignal or shortSignal
+    int side = longSignal ? 1 : -1
+    float entryPrice = close
+    float seedExtreme = longSignal ? longSeedExtreme : shortSeedExtreme
+    float stopPrice = f_stopPrice(side, entryPrice, seedExtreme, safeAtr, syminfo.mintick, low, high, resolvedStopMode, resolvedAtrMultiple, fixedStopPoints, structureBufferTicks)
+    float risk = math.max(math.abs(entryPrice - stopPrice), syminfo.mintick)
+    [targetPrice, targetUsesGap, targetModeResolved] = f_targetPrice(side, entryPrice, risk, targetBearBottom, targetBullTop, targetMode, isNqSymbol, targetRMultiple, fixedTargetPoints)
+    string targetSource = targetUsesGap ? targetGapTimeframe + "m Gap" : targetModeResolved == "2m Gap" ? "R fallback" : targetModeResolved == "Fixed Points" ? "Fixed" : str.tostring(targetRMultiple) + "R"
+    string targetText = showPointLabels ? str.tostring(math.abs(targetPrice - entryPrice), format.mintick) + " pts · " + targetSource : targetSource
+    string stopText = showPointLabels ? str.tostring(risk, format.mintick) + " pts" : "SL"
+    string signalDirection = side == 1 ? "Long" : "Short"
+    string signalNoteText = signalDirection + " · FVG tap and engulf\nEntry: " + str.tostring(entryPrice, format.mintick) + "\nStop: " + str.tostring(stopPrice, format.mintick) + " (" + str.tostring(risk, format.mintick) + " pts)\nTarget: " + str.tostring(targetPrice, format.mintick) + " (" + targetSource + ")"
+    float signalNotePrice = side == 1 ? low : high
+    int planRight = bar_index + managementBars
+    bool drawManagement = showTradePlans and intradayVisualsAllowed
+    line targetLine = drawManagement and showTarget ? line.new(bar_index, targetPrice, planRight, targetPrice, xloc=xloc.bar_index, extend=extend.none, color=targetColor, style=f_style(targetLineStyle), width=targetLineWidth) : na
+    line stopLine = drawManagement and showStop ? line.new(bar_index, stopPrice, planRight, stopPrice, xloc=xloc.bar_index, extend=extend.none, color=stopColor, style=f_style(stopLineStyle), width=stopLineWidth) : na
+    line breakEvenLine = drawManagement and showBreakEven ? line.new(bar_index, entryPrice, planRight, entryPrice, xloc=xloc.bar_index, extend=extend.none, color=color.new(breakEvenColor, 100), style=f_style(breakEvenLineStyle), width=breakEvenLineWidth) : na
+    label targetLabel = drawManagement and showTarget ? label.new(planRight, targetPrice, targetText, xloc=xloc.bar_index, yloc=yloc.price, color=color.new(color.black, 100), style=label.style_none, textcolor=targetColor, size=f_labelSize(targetLabelSize), textalign=text.align_left, text_font_family=font.family_monospace) : na
+    label stopLabel = drawManagement and showStop ? label.new(planRight, stopPrice, stopText, xloc=xloc.bar_index, yloc=yloc.price, color=color.new(color.black, 100), style=label.style_none, textcolor=stopColor, size=f_labelSize(stopLabelSize), textalign=text.align_left, text_font_family=font.family_monospace) : na
+    label breakEvenLabel = drawManagement and showBreakEven ? label.new(planRight, entryPrice, "BE", xloc=xloc.bar_index, yloc=yloc.price, color=color.new(color.black, 100), style=label.style_none, textcolor=color.new(breakEvenColor, 100), size=f_labelSize(breakEvenLabelSize), textalign=text.align_left, text_font_family=font.family_monospace) : na
+    label signalNote = showSignalTooltip ? label.new(bar_index, signalNotePrice, " ", xloc=xloc.bar_index, yloc=yloc.price, color=color.new(color.black, 100), style=label.style_none, textcolor=color.new(cleanColor, 100), size=size.tiny, textalign=text.align_center, tooltip=signalNoteText, text_font_family=font.family_monospace) : na
+    array.push(plans, TradePlan.new(targetLine, stopLine, breakEvenLine, targetLabel, stopLabel, breakEvenLabel, signalNote, side, bar_index, time, entryPrice, stopPrice, targetPrice, entryPrice + side * risk * breakEvenAtR, false, false))
+    while array.size(plans) > maxVisiblePlans
+        TradePlan oldestPlan = array.shift(plans)
+        f_deletePlan(oldestPlan)
+
+alertcondition(longSignal, title="FVGC Signals+ — Long", message="FVGC Signals+ bullish FVG tap and confirmation detected.")
+alertcondition(shortSignal, title="FVGC Signals+ — Short", message="FVGC Signals+ bearish FVG tap and confirmation detected.")

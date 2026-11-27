@@ -1,0 +1,839 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("LIT Framework", shorttitle = "LITF", overlay = true, max_lines_count = 400, max_labels_count = 400, max_boxes_count = 50)
+
+const string NY = "America/New_York"
+const int MIN = 60000
+const int HR = 3600000
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+
+const string G_M = "01. Structure"
+const string G_L = "02. Liquidity"
+const string G_P = "03. Order block"
+const string G_C = "04. Chart"
+const string G_K = "05. Style"
+const string G_D = "06. Panel"
+
+int iStructTf = input.int(3, "Break of structure timeframe (min)", options = [3, 5, 15], group = G_M, tooltip = "the break that ends the manipulation is read on candles of this size. 3 is the lowest allowed, 5 is stricter. your chart has to be this timeframe or lower")
+int iStructSw = input.int(2, "Structure swing (bars)", minval = 1, maxval = 6, group = G_M, tooltip = "bars on each side of a swing on the break of structure timeframe")
+int iWait = input.int(120, "Wait for the break (min)", minval = 5, maxval = 1440, group = G_M, tooltip = "how long a sweep waits for structure to break back. measured from the first sweep")
+int iMaxSetups = input.int(8, "Max active annotations", minval = 1, maxval = 20, group = G_M, tooltip = "each swept level can start its own annotation. waiting breaks and open boxes share this cap. the panel counts skipped sweeps")
+
+int iLiqTf = input.int(30, "Liquidity timeframe (min)", options = [15, 30, 60], group = G_L, tooltip = "swing highs and lows on this timeframe are the levels a sweep has to take")
+int iLiqSw = input.int(3, "Liquidity swing (bars)", minval = 1, maxval = 10, group = G_L, tooltip = "bars on each side of a swing on the liquidity timeframe. higher keeps only the prominent highs and lows")
+int iExtBars = input.int(48, "External lookback (bars)", minval = 5, maxval = 140, group = G_L, tooltip = "a swing with nothing beyond it this many liquidity bars to the left is tagged EXT. every other swing is INT")
+int iAge = input.int(0, "Level age (min)", minval = 0, maxval = 2880, group = G_L, tooltip = "a level has to be at least this old when it is swept, measured from the level origin")
+bool iNeedZone = input.bool(true, "Require a zone for internal liquidity", group = G_L, tooltip = "an internal swing must sit in a tracked order block or gap. turn off to include unqualified swings" + CR)
+int iZoneHrs = input.int(72, "Zone life (hours)", minval = 1, maxval = 240, group = G_L)
+bool iPD = input.bool(true, "Prev day high / low", inline = "x", group = G_L)
+bool iPW = input.bool(true, "Prev week high / low", inline = "x", group = G_L, tooltip = "added as external levels")
+
+string iPoiTf = input.string("Smallest first", "Order block timeframe", options = ["Smallest first", "1m", "3m", "5m", "15m"], group = G_P, tooltip = "smallest first checks 1m, 3m, 5m then 15m and takes the first block it finds. timeframes that do not fit your chart are skipped")
+float iMinBlock = input.float(0, "Min block size (points)", minval = 0, step = 0.5, group = G_P, tooltip = "a block thinner than this is skipped for the next timeframe")
+int iPend = input.int(24, "Block life (hours)", minval = 1, maxval = 120, group = G_P, tooltip = "an order block stays open until its 50% is tapped, price runs through it, or this long has passed")
+bool iMsnr = input.bool(true, "Close levels (15m and 1H)", group = G_P, tooltip = "swing highs and lows of the closing price line. one that sits in the far half of a block is drawn inside it")
+
+string iMode = input.string("Minimal", "Detail level", options = ["Minimal", "Full"], group = G_C, tooltip = "minimal: nearest levels, live sweeps and the last order blocks. full: also sweeps that never broke structure, broken protected levels, twice the levels per side and the OTE lines")
+string iTfLimit = input.timeframe("15", "Hide above timeframe", group = G_C, tooltip = "drawings are hidden on charts above this")
+string iLook = input.string("1 Week", "How far back", options = ["1 Day", "1 Week", "1 Month", "Max"], group = G_C)
+int iKeep = input.int(4, "Past sweeps shown", minval = 1, maxval = 18, group = G_C, tooltip = "only limits what is drawn, not what is tracked. live sweeps always draw")
+bool iCtx = input.bool(true, "Liquidity levels", inline = "c1", group = G_C)
+int iPoolShow = input.int(3, "per side", minval = 1, maxval = 8, inline = "c1", group = G_C, tooltip = "untaken highs and lows nearest to price. the rest stay tracked and can still be swept")
+bool iProt = input.bool(true, "Protected levels", group = G_C, tooltip = "the high or low of a sweep once structure has broken back. the last two per side are drawn. WEAK means the opposite side of its range has been taken")
+bool iPending = input.bool(true, "Pending sweeps", group = G_C, tooltip = "sweeps still waiting for structure to break back, drawn dashed")
+bool iZones = input.bool(true, "Order block box", inline = "c3", group = G_C)
+bool iRange = input.bool(true, "Range extreme", inline = "c3", group = G_C, tooltip = "range extreme: the far side of the range price built between the level and its sweep, drawn while the block is open")
+bool iSketch = input.bool(true, "Accumulation span sketch", group = G_C, tooltip = "marks the pre-sweep span with a? because accumulation can trend or range" + CR)
+bool iLabels = input.bool(true, "Chart labels", inline = "c2", group = G_C)
+bool iPrices = input.bool(false, "Prices", inline = "c2", group = G_C, tooltip = "labels off leaves lines and boxes only")
+int iMerge = input.int(40, "Merge labels within (ticks)", minval = 0, maxval = 400, group = G_C, tooltip = "joins nearby labels with the same placement. 0 joins only at the same price")
+
+color ink = input.color(#000000, "Lines", inline = "l", group = G_K)
+color bullFill = input.color(color.new(#426EA1, 79), "Bullish POI", group = G_K)
+color bearFill = input.color(color.new(#A74453, 79), "Bearish POI", group = G_K)
+color boxBorder = input.color(color.new(#787B86, 100), "Border", inline = "l", group = G_K)
+string textSize = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_K)
+string ctxStyle = input.string("Dotted", "Level line style", options = ["Dotted", "Dashed", "Solid"], group = G_K)
+
+bool iPanel = input.bool(true, "Show panel", inline = "p", group = G_D)
+string iPanelPos = input.string("Top Right", "", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], inline = "p", group = G_D)
+bool iCompact = input.bool(false, "Compact panel", group = G_D)
+
+color grey = #787B86
+color noFill = color.new(color.black, 100)
+txt = textSize == "Tiny" ? size.tiny : textSize == "Small" ? size.small : textSize == "Normal" ? size.normal : textSize == "Large" ? size.large : size.huge
+int ctxSt = ctxStyle == "Solid" ? 0 : ctxStyle == "Dashed" ? 1 : 2
+int barMs = timeframe.in_seconds() * 1000
+int structSec = iStructTf * 60
+int liqSec = iLiqTf * 60
+int chartSec = timeframe.in_seconds()
+bool chartOk = chart.is_standard and timeframe.isminutes and chartSec <= structSec and structSec % chartSec == 0 and liqSec % chartSec == 0
+float arcLift = math.max(nz(ta.atr(14)) * 0.33, syminfo.mintick * 4)
+bool showDraw = chartOk and timeframe.in_seconds() <= timeframe.in_seconds(iTfLimit)
+
+type Bag
+    array<line> lines
+    array<label> labels
+    array<box> boxes
+
+type ChartTag
+    int anchor
+    float level
+    string caption
+    color ink
+    string details
+    string slotStyle
+
+method clean(Bag b) =>
+    for l in b.lines
+        line.delete(l)
+    for l in b.labels
+        label.delete(l)
+    for x in b.boxes
+        box.delete(x)
+    b.lines.clear()
+    b.labels.clear()
+    b.boxes.clear()
+    true
+
+type Agg
+    int mins
+    int ms
+    bool ok
+    bool live = false
+    int pid = 0
+    int lastClose
+    float o
+    float h
+    float l
+    float c
+    int t
+    array<float> ao
+    array<float> ah
+    array<float> al
+    array<float> ac
+    array<int> at
+
+type Pool
+    int dir
+    float p
+    int t
+    int t0
+    string kind
+    bool zone = false
+    float far
+    int farT
+    int takenT
+
+type Zone
+    int tf
+    string kind
+    int dir
+    float top
+    float bot
+    int t
+
+type Piv
+    float p
+    int t
+    int tf = 0
+
+type Prot
+    int dir
+    float p
+    int t
+    float opp
+    float far
+    int state = 0
+    int endT
+    float lift
+
+type Setup
+    int dir
+    int state = 0
+    float lvl
+    int lvlT
+    string kind = ""
+    int armT
+    int armBar
+    float ext
+    int extT
+    float peak
+    float run
+    int runT
+    float far
+    int farT
+    int rangeEndT
+    int confT
+    int endT
+    string why = ""
+    float poiTop
+    float poiBot
+    int poiT
+    int poiTf = 0
+    float closeLvl
+    int closeTf = 0
+    float oteLo
+    float oteHi
+    bool tapped = false
+    bool live = true
+
+type Ctx
+    int raw = 0
+    int armed = 0
+    int broken = 0
+    int capped = 0
+    int bias = 0
+    string blocked = ""
+    float lastLH
+    float lastLL
+
+newAgg(int mins) =>
+    int cs = timeframe.in_seconds()
+    Agg.new(mins = mins, ms = math.max(mins * 60, cs) * 1000, ok = mins * 60 >= cs and (mins * 60) % cs == 0, ao = array.new<float>(), ah = array.new<float>(), al = array.new<float>(), ac = array.new<float>(), at = array.new<int>())
+
+method keep(Agg a) =>
+    a.ao.push(a.o)
+    a.ah.push(a.h)
+    a.al.push(a.l)
+    a.ac.push(a.c)
+    a.at.push(a.t)
+    if a.at.size() > 150
+        a.ao.shift()
+        a.ah.shift()
+        a.al.shift()
+        a.ac.shift()
+        a.at.shift()
+    a.live := false
+    true
+
+method feed(Agg a) =>
+    bool closed = false
+    int pid = int(math.floor(time / a.ms))
+    if a.live and (pid != a.pid or time != a.lastClose)
+        a.live := false
+    if time % a.ms == 0
+        a.o := open
+        a.h := high
+        a.l := low
+        a.t := time
+        a.pid := pid
+        a.live := true
+    if a.live
+        a.h := math.max(a.h, high)
+        a.l := math.min(a.l, low)
+        a.c := close
+        a.lastClose := time_close
+        if time_close % a.ms == 0
+            a.keep()
+            closed := true
+    closed
+
+var Agg a1 = newAgg(1)
+var Agg a3 = newAgg(3)
+var Agg a5 = newAgg(5)
+var Agg a15 = newAgg(15)
+var Agg a30 = newAgg(30)
+var Agg a60 = newAgg(60)
+var array<Pool> pools = array.new<Pool>()
+var array<Zone> zones = array.new<Zone>()
+var array<Piv> sHi = array.new<Piv>()
+var array<Piv> sLo = array.new<Piv>()
+var array<Piv> msnr = array.new<Piv>()
+var array<Prot> prots = array.new<Prot>()
+var array<Setup> setups = array.new<Setup>()
+var Bag bag = Bag.new(array.new<line>(), array.new<label>(), array.new<box>())
+var Ctx X = Ctx.new()
+var array<ChartTag> chartTags = array.new<ChartTag>()
+
+price(float p) => str.tostring(p, format.mintick)
+clock(int t) => str.format_time(t, "HH:mm", NY)
+tfName(int m) => m == 60 ? "1H" : str.tostring(m) + "m"
+sideName(int d) => d == 1 ? "low" : "high"
+
+pivotOf(Agg a, int k, int kind) =>
+    float p = na
+    int pt = na
+    int n = a.at.size()
+    if n >= 2 * k + 1
+        array<float> src = kind == 1 ? a.ah : kind == -1 ? a.al : a.ac
+        int m = n - 1 - k
+        float v = src.get(m)
+        bool ok = true
+        for i = m - k to m + k
+            if i != m
+                float w = src.get(i)
+                if (kind > 0 ? w > v : w < v)
+                    ok := false
+        if ok
+            p := v
+            pt := a.at.get(m)
+    [p, pt]
+
+inZone(int zdir, float p, int t) =>
+    bool hit = false
+    for z in zones
+        if z.dir == zdir and z.t < t and p <= z.top and p >= z.bot
+            hit := true
+    hit
+
+addZones(Agg a) =>
+    int n = a.at.size()
+    if n >= 3
+        float o2 = a.ao.get(n - 2)
+        float h2 = a.ah.get(n - 2)
+        float l2 = a.al.get(n - 2)
+        float c2 = a.ac.get(n - 2)
+        float c1 = a.ac.get(n - 1)
+        float h1 = a.ah.get(n - 1)
+        float l1 = a.al.get(n - 1)
+        float h3 = a.ah.get(n - 3)
+        float l3 = a.al.get(n - 3)
+        int t2 = a.at.get(n - 2)
+        if c2 < o2 and c1 > h2
+            zones.push(Zone.new(a.mins, "OB", 1, h2, l2, t2))
+        if c2 > o2 and c1 < l2
+            zones.push(Zone.new(a.mins, "OB", -1, h2, l2, t2))
+        if l1 > h3
+            zones.push(Zone.new(a.mins, "FVG", 1, l1, h3, t2))
+        if h1 < l3
+            zones.push(Zone.new(a.mins, "FVG", -1, l3, h1, t2))
+    true
+
+addPools(Agg a) =>
+    int n = a.at.size()
+    int m = n - 1 - iLiqSw
+    int i0 = math.max(0, m - iExtBars)
+    [ph, pht] = pivotOf(a, iLiqSw, 1)
+    [pl, plt] = pivotOf(a, iLiqSw, -1)
+    if not na(ph)
+        bool outer = m >= iExtBars
+        if m > i0
+            for i = i0 to m - 1
+                if a.ah.get(i) > ph
+                    outer := false
+        float back = a.al.get(m)
+        int backT = pht
+        for i = m to n - 1
+            if a.al.get(i) < back
+                back := a.al.get(i)
+                backT := a.at.get(i)
+        pools.push(Pool.new(dir = 1, p = ph, t = pht, t0 = pht, kind = outer ? "EXT" : "INT", zone = inZone(-1, ph, pht), far = back, farT = backT))
+        X.lastLH := ph
+    if not na(pl)
+        bool outer = m >= iExtBars
+        if m > i0
+            for i = i0 to m - 1
+                if a.al.get(i) < pl
+                    outer := false
+        float back = a.ah.get(m)
+        int backT = plt
+        for i = m to n - 1
+            if a.ah.get(i) > back
+                back := a.ah.get(i)
+                backT := a.at.get(i)
+        pools.push(Pool.new(dir = -1, p = pl, t = plt, t0 = plt, kind = outer ? "EXT" : "INT", zone = inZone(1, pl, plt), far = back, farT = backT))
+        X.lastLL := pl
+    true
+
+addCloseLevels(Agg a) =>
+    [ch, cht] = pivotOf(a, 2, 2)
+    [cl, clt] = pivotOf(a, 2, -2)
+    if not na(ch)
+        msnr.push(Piv.new(ch, cht, a.mins))
+    if not na(cl)
+        msnr.push(Piv.new(cl, clt, a.mins))
+    true
+
+dropKind(string k) =>
+    if pools.size() > 0
+        for i = pools.size() - 1 to 0
+            if pools.get(i).kind == k
+                pools.remove(i)
+    true
+
+lastPiv(array<Piv> arr, int t) =>
+    Piv out = na
+    if arr.size() > 0
+        for i = arr.size() - 1 to 0
+            Piv q = arr.get(i)
+            if na(out) and q.t < t
+                out := q
+    out
+
+setRun(Setup s) =>
+    Piv q = lastPiv(s.dir == 1 ? sHi : sLo, s.extT)
+    if not na(q)
+        bool newer = na(s.runT) or q.t > s.runT
+        bool side = s.dir == 1 ? q.p > s.ext : q.p < s.ext
+        if newer and side
+            s.run := q.p
+            s.runT := q.t
+    true
+
+findPoi(Agg a, Setup s) =>
+    float top = na
+    float bot = na
+    int pt = na
+    int n = a.at.size()
+    bool busy = a.live and a.t <= s.extT
+    if a.ok and n > 0 and not busy
+        int idx = -1
+        int lo = math.max(0, n - 60)
+        for i = n - 1 to lo
+            if idx == -1 and a.at.get(i) <= s.extT
+                idx := i
+        if idx >= 0
+            int j0 = math.max(0, idx - 2)
+            for j = idx to j0
+                bool opp = s.dir == 1 ? a.ac.get(j) < a.ao.get(j) : a.ac.get(j) > a.ao.get(j)
+                if na(pt) and opp
+                    top := s.dir == 1 ? a.ah.get(j) : math.max(a.ah.get(j), s.ext)
+                    bot := s.dir == 1 ? math.min(a.al.get(j), s.ext) : a.al.get(j)
+                    pt := a.at.get(j)
+    [top, bot, pt]
+
+tryPoi(Agg a, Setup s) =>
+    bool got = false
+    if na(s.poiT)
+        [zt, zb, zi] = findPoi(a, s)
+        if not na(zi)
+            if zt > zb and zt - zb >= iMinBlock
+                s.poiTop := zt
+                s.poiBot := zb
+                s.poiT := zi
+                s.poiTf := a.mins
+                got := true
+    got
+
+noteSetup(Setup s) =>
+    int d = s.dir
+    float mid = (s.poiTop + s.poiBot) / 2
+    if iMsnr
+        for q in msnr
+            bool inside = q.p <= s.poiTop and q.p >= s.poiBot
+            bool deeper = (q.p - mid) * d < 0
+            bool better = na(s.closeLvl) or (q.p - s.closeLvl) * d > 0
+            if inside and deeper and better
+                s.closeLvl := q.p
+                s.closeTf := q.tf
+    Prot ref = na
+    if prots.size() > 0
+        for i = prots.size() - 1 to 0
+            Prot q = prots.get(i)
+            if na(ref) and q.dir == d and q.state != 2 and q.t < s.lvlT and (q.p - s.ext) * d < 0
+                ref := q
+    if not na(ref)
+        s.oteLo := ref.p
+        s.oteHi := ref.far
+    true
+
+confirmSetup(Setup s) =>
+    s.state := 1
+    s.confT := time
+    if (s.peak - s.far) * s.dir >= 0
+        s.rangeEndT := time
+    bool scan = iPoiTf == "Smallest first"
+    if scan or iPoiTf == "1m"
+        tryPoi(a1, s)
+    if scan or iPoiTf == "3m"
+        tryPoi(a3, s)
+    if scan or iPoiTf == "5m"
+        tryPoi(a5, s)
+    if scan or iPoiTf == "15m"
+        tryPoi(a15, s)
+    if na(s.poiT)
+        s.why := "NO BLOCK"
+        s.state := 4
+        s.endT := time
+    else
+        noteSetup(s)
+    X.broken += 1
+    bool sameExtreme = false
+    for q in prots
+        if q.dir == s.dir and q.t == s.extT and q.p == s.ext
+            sameExtreme := true
+    if not sameExtreme
+        int protection = (s.peak - s.far) * s.dir > 0 ? 1 : 0
+        prots.push(Prot.new(dir = s.dir, p = s.ext, t = s.extT, opp = s.far, far = s.peak, state = protection, lift = arcLift))
+        if prots.size() > 24
+            prots.shift()
+    s.why
+
+[pdh, pdl, pdt] = request.security(syminfo.tickerid, "D", [high[1], low[1], time[1]], lookahead = barmerge.lookahead_on)
+[pwh, pwl, pwt] = request.security(syminfo.tickerid, "W", [high[1], low[1], time[1]], lookahead = barmerge.lookahead_on)
+bool freshD = not na(pdt) and (na(pdt[1]) or pdt != pdt[1])
+bool freshW = not na(pwt) and (na(pwt[1]) or pwt != pwt[1])
+
+Agg aS = iStructTf == 3 ? a3 : iStructTf == 5 ? a5 : a15
+Agg aL = iLiqTf == 15 ? a15 : iLiqTf == 30 ? a30 : a60
+
+if chartOk and barstate.isconfirmed
+    bool c1 = false
+    bool c3 = false
+    bool c5 = false
+    bool c15 = false
+    bool c30 = false
+    bool c60 = false
+    if a1.ok
+        c1 := a1.feed()
+    if a3.ok
+        c3 := a3.feed()
+    if a5.ok
+        c5 := a5.feed()
+    if a15.ok
+        c15 := a15.feed()
+    if a30.ok
+        c30 := a30.feed()
+    if a60.ok
+        c60 := a60.feed()
+    bool sClosed = iStructTf == 3 ? c3 : iStructTf == 5 ? c5 : c15
+    bool lClosed = iLiqTf == 15 ? c15 : iLiqTf == 30 ? c30 : c60
+
+    if c5
+        addZones(a5)
+    if c15
+        addZones(a15)
+    if c30
+        addZones(a30)
+    if c60
+        addZones(a60)
+    if zones.size() > 0
+        for i = zones.size() - 1 to 0
+            Zone z = zones.get(i)
+            bool gone = z.dir == 1 ? close < z.bot : close > z.top
+            if gone or time - z.t > iZoneHrs * HR
+                zones.remove(i)
+    while zones.size() > 80
+        zones.shift()
+
+    if iMsnr
+        if c15
+            addCloseLevels(a15)
+        if c60
+            addCloseLevels(a60)
+        while msnr.size() > 80
+            msnr.shift()
+
+    if sClosed
+        [sph, spt] = pivotOf(aS, iStructSw, 1)
+        [spl, slt] = pivotOf(aS, iStructSw, -1)
+        if not na(sph)
+            sHi.push(Piv.new(sph, spt))
+        if not na(spl)
+            sLo.push(Piv.new(spl, slt))
+        while sHi.size() > 40
+            sHi.shift()
+        while sLo.size() > 40
+            sLo.shift()
+
+    if lClosed
+        float liqClose = aL.ac.get(aL.ac.size() - 1)
+        if not na(X.lastLH) and liqClose > X.lastLH
+            X.bias := 1
+            X.lastLH := na
+        if not na(X.lastLL) and liqClose < X.lastLL
+            X.bias := -1
+            X.lastLL := na
+        addPools(aL)
+
+    if iPD and freshD and not na(pdh)
+        dropKind("PD")
+        pools.push(Pool.new(dir = 1, p = pdh, t = time, t0 = pdt, kind = "PD", far = low, farT = time))
+        pools.push(Pool.new(dir = -1, p = pdl, t = time, t0 = pdt, kind = "PD", far = high, farT = time))
+    if iPW and freshW and not na(pwh)
+        dropKind("PW")
+        pools.push(Pool.new(dir = 1, p = pwh, t = time, t0 = pwt, kind = "PW", far = low, farT = time))
+        pools.push(Pool.new(dir = -1, p = pwl, t = time, t0 = pwt, kind = "PW", far = high, farT = time))
+
+    for q in prots
+        if q.state != 2
+            bool broke = q.dir == 1 ? low < q.p : high > q.p
+            if broke
+                q.state := 2
+                q.endT := time
+            else
+                q.far := q.dir == 1 ? math.max(q.far, high) : math.min(q.far, low)
+                bool taken = q.dir == 1 ? high > q.opp : low < q.opp
+                if q.state == 0 and not na(q.opp) and taken
+                    q.state := 1
+    for s in setups
+        if s.state == 0 and bar_index > s.armBar
+            bool newExt = s.dir == 1 ? low < s.ext : high > s.ext
+            if newExt
+                s.ext := s.dir == 1 ? low : high
+                s.extT := time
+                s.peak := s.dir == 1 ? high : low
+            else
+                s.peak := s.dir == 1 ? math.max(s.peak, high) : math.min(s.peak, low)
+            if newExt or sClosed
+                setRun(s)
+            bool brk = false
+            int closedBars = aS.ac.size()
+            if sClosed and not newExt and not na(s.run) and closedBars >= 2
+                float structureClose = aS.ac.get(closedBars - 1)
+                float priorClose = aS.ac.get(closedBars - 2)
+                bool adjacent = aS.at.get(closedBars - 1) - aS.at.get(closedBars - 2) == aS.ms
+                brk := adjacent and (structureClose - s.run) * s.dir > 0 and (priorClose - s.run) * s.dir <= 0
+            if time_close - s.armT > iWait * MIN
+                s.state := 3
+                s.why := "NO BREAK"
+                s.endT := time
+            else if brk
+                string note = confirmSetup(s)
+                if note != ""
+                    X.blocked := note + " " + clock(time)
+        else if s.state == 1 and time > s.confT
+            float mid = (s.poiTop + s.poiBot) / 2
+            bool broke = s.dir == 1 ? low < s.poiBot : high > s.poiTop
+            bool tap = s.dir == 1 ? low <= mid : high >= mid
+            if na(s.rangeEndT) and (s.dir == 1 ? high >= s.far : low <= s.far)
+                s.rangeEndT := time
+            string done = time - s.confT >= iPend * HR ? "EXPIRED" : broke ? "TAKEN OUT" : tap ? "TAPPED 50%" : ""
+            if done != ""
+                s.state := 4
+                s.why := done
+                s.endT := time
+                s.tapped := done == "TAPPED 50%"
+        s.live := s.state <= 1
+    int liveCount = 0
+    for s in setups
+        if s.live
+            liveCount += 1
+    for p in pools
+        if na(p.takenT)
+            int d = -p.dir
+            bool taken = d == 1 ? low < p.p : high > p.p
+            if taken
+                p.takenT := time
+                bool touched = d == 1 ? high >= p.p : low <= p.p
+                if touched
+                    X.raw += 1
+                if not touched
+                    X.blocked := "GAP THROUGH"
+                else if time - p.t0 < iAge * MIN
+                    X.blocked := "YOUNG LEVEL"
+                else if iNeedZone and p.kind == "INT" and not p.zone
+                    X.blocked := "NO ZONE"
+                else if liveCount >= iMaxSetups
+                    X.capped += 1
+                    X.blocked := "SWEEP CAP"
+                else
+                    Setup s = Setup.new(dir = d, lvl = p.p, lvlT = p.t, kind = p.kind, armT = time, armBar = bar_index, ext = d == 1 ? low : high, extT = time, peak = d == 1 ? high : low, far = p.far, farT = p.farT)
+                    setRun(s)
+                    setups.push(s)
+                    X.armed += 1
+                    liveCount += 1
+            else
+                float farther = d == 1 ? high : low
+                if (farther - p.far) * d > 0
+                    p.far := farther
+                    p.farT := time
+    int oldest = 0
+    while setups.size() > 80
+        if setups.get(oldest).live
+            oldest += 1
+        else
+            setups.remove(oldest)
+    if pools.size() > 0
+        for i = pools.size() - 1 to 0
+            Pool p = pools.get(i)
+            if not na(p.takenT) and time - p.takenT > 24 * HR
+                pools.remove(i)
+    while pools.size() > 60
+        int discard = 0
+        for i = 0 to pools.size() - 1
+            Pool p = pools.get(i)
+            if p.kind != "PD" and p.kind != "PW"
+                discard := i
+                break
+        pools.remove(discard)
+
+seg(int x1, int x2, float y, color c, int st, int w) =>
+    line l = line.new(x1, y, x2, y, xloc = xloc.bar_time, color = c, style = st == 0 ? line.style_solid : st == 1 ? line.style_dashed : line.style_dotted, width = w)
+    bag.lines.push(l)
+    l
+
+arc(int x, float y, int dir, float lift, color c, int right) =>
+    int half = math.max(1, int(barMs / 2))
+    for arcStep = -2 to 1
+        int x1 = x + arcStep * half
+        int x2 = x + (arcStep + 1) * half
+        if x2 <= right
+            float y1 = y - dir * lift * (1.0 - 0.15 * arcStep * arcStep)
+            float y2 = y - dir * lift * (1.0 - 0.15 * (arcStep + 1) * (arcStep + 1))
+            bag.lines.push(line.new(x1, y1, x2, y2, xloc = xloc.bar_time, color = c, width = 1))
+    true
+
+tag(int x, float y, string t, color c, string tip, string slotStyle = label.style_label_left) =>
+    if iLabels and t != ""
+        ChartTag existingTag = na
+        for item in chartTags
+            if slotStyle == item.slotStyle and math.abs(x - item.anchor) <= 8 * barMs and math.abs(y - item.level) <= iMerge * syminfo.mintick
+                existingTag := item
+                break
+        string detail = t + " @ " + price(y) + "\n" + tip
+        if na(existingTag)
+            chartTags.push(ChartTag.new(x, y, t, c, detail, slotStyle))
+        else
+            if not str.contains(" · " + existingTag.caption + " · ", " · " + t + " · ")
+                existingTag.caption += " · " + t
+            if not str.contains(existingTag.details, detail)
+                existingTag.details += "\n\n" + detail
+    true
+
+tagMid(int xa, int xb, float y, string t, color c, string tip, bool under) =>
+    tag(int((xa + xb) / 2), y, t, c, tip, under ? label.style_label_up : label.style_label_down)
+
+flushTags() =>
+    for item in chartTags
+        label l = label.new(item.anchor, item.level, item.caption, xloc = xloc.bar_time, style = item.slotStyle, color = noFill, textcolor = item.ink, size = txt, text_font_family = font.family_monospace, tooltip = item.details)
+        bag.labels.push(l)
+    chartTags.clear()
+    true
+
+zoneBox(int x1, int x2, float top, float bot, color fill) =>
+    box b = box.new(x1, top, x2, bot, xloc = xloc.bar_time, border_color = boxBorder, bgcolor = fill)
+    bag.boxes.push(b)
+    b
+
+nearest(int side, int k) =>
+    array<Pool> out = array.new<Pool>()
+    array<Pool> cand = array.new<Pool>()
+    array<float> ds = array.new<float>()
+    for p in pools
+        if p.dir == side and na(p.takenT)
+            cand.push(p)
+            ds.push(math.abs(p.p - close))
+    if cand.size() > 0
+        array<int> ix = ds.sort_indices()
+        int last = math.min(k, cand.size()) - 1
+        for i = 0 to last
+            out.push(cand.get(ix.get(i)))
+    out
+
+poolName(Pool p) => p.kind + (p.dir == 1 ? " H" : " L") + (p.zone ? " ◦" : "")
+
+if barstate.islast and showDraw
+    bag.clean()
+    int now = time_close
+    int cut = iLook == "1 Day" ? time - 24 * HR : iLook == "1 Week" ? time - 168 * HR : iLook == "1 Month" ? time - 744 * HR : 0
+    bool full = iMode == "Full"
+
+    if iCtx
+        int k = full ? iPoolShow * 2 : iPoolShow
+        for side in array.from(1, -1)
+            array<Pool> near = nearest(side, k)
+            for p in near
+                seg(math.max(p.t, cut), now, p.p, ink, ctxSt, 1)
+                tag(now, p.p, poolName(p) + (iPrices ? " " + price(p.p) : ""), ink, (p.kind == "EXT" ? "external " : p.kind == "INT" ? "internal " : p.kind == "PD" ? "previous day " : "previous week ") + (p.dir == 1 ? "high" : "low") + " at " + price(p.p) + " · untaken" + (p.zone ? " · formed inside an order block or gap" : ""))
+
+    if iProt and prots.size() > 0
+        int nL = 0
+        int nH = 0
+        for i = prots.size() - 1 to 0
+            Prot q = prots.get(i)
+            bool room = q.dir == 1 ? nL < 2 : nH < 2
+            bool vis = q.t >= cut and (q.state != 2 or full)
+            if room and vis
+                if q.dir == 1
+                    nL += 1
+                else
+                    nH += 1
+                string sd = q.dir == 1 ? " L" : " H"
+                if q.state == 0
+                    arc(q.t, q.p, q.dir, q.lift, ink, now)
+                    tag(q.t, q.p - q.dir * q.lift * 1.55, "PROT" + sd + (iPrices ? " " + price(q.p) : ""), ink, "protected after the break back · weak after " + price(q.opp) + " is taken" + CR)
+                else if q.state == 1
+                    seg(q.t, now, q.p, grey, 2, 1)
+                    tag(now, q.p, "WEAK" + sd + (iPrices ? " " + price(q.p) : ""), grey, "the other side of its range was taken, so this " + (q.dir == 1 ? "low" : "high") + " can be swept again")
+                else
+                    seg(q.t, q.endT, q.p, grey, 2, 1)
+                    tag(q.endT, q.p, "× PROT" + sd, grey, "taken out at " + clock(q.endT))
+
+    int shownDone = 0
+    if setups.size() > 0
+        for i = setups.size() - 1 to 0
+            Setup s = setups.get(i)
+            bool want = s.armT >= cut and s.live and (s.state == 1 or iPending)
+            if not s.live
+                bool past = s.state == 4 or full
+                if past and s.armT >= cut and shownDone < iKeep
+                    want := true
+                    shownDone += 1
+            if want
+                bool dead = s.state == 3
+                color c = dead ? grey : ink
+                int xEnd = s.state == 0 ? now : s.state == 3 ? s.endT : s.confT
+                string lv = s.kind + (s.dir == 1 ? " L" : " H")
+                if iSketch and s.farT < s.armT and (s.far - s.lvl) * s.dir > 0
+                    seg(s.farT, s.armT, s.far, color.new(c, 45), 2, 1)
+                    tagMid(s.farT, s.armT, s.far, "A?", c, "pre-sweep swing span · context only" + CR, s.dir != 1)
+                seg(s.lvlT, s.armT, s.lvl, c, 0, 1)
+                tagMid(s.lvlT, s.armT, s.lvl, "M · IDM" + (s.state == 0 ? "?" : s.state == 3 ? " ×" : s.kind == "INT" or s.kind == "EXT" ? "/FBOS" : "") + (full ? " " + lv : "") + (iPrices ? " " + price(s.lvl) : ""), c, "liquidity swept at " + clock(s.armT) + (s.state == 0 ? " · waiting for the break back" : s.state == 3 ? " · no break in time" : " · break back confirmed") + CR, s.dir == 1)
+                if not na(s.run)
+                    seg(s.runT, xEnd, s.run, c, s.state == 0 ? 1 : 0, 1)
+                    tagMid(s.runT, xEnd, s.run, (s.state == 0 ? "RBOS?" : s.state == 3 ? "RBOS ×" : "D · RBOS") + (full ? " " + tfName(iStructTf) : "") + (iPrices ? " " + price(s.run) : ""), c, (s.state == 0 ? "needs a " : "") + tfName(iStructTf) + " close " + (s.dir == 1 ? "above " : "below ") + price(s.run), s.dir != 1)
+                if na(s.poiT) and s.state == 4
+                    tag(s.confT, s.ext, "× " + s.why, grey, "structure broke back but no order block was found at the " + sideName(s.dir))
+                if not na(s.poiT)
+                    int pEnd = s.state == 1 ? now : s.endT
+                    float mid = (s.poiTop + s.poiBot) / 2
+                    string tip = "order block " + tfName(s.poiTf) + " · " + price(s.poiBot) + " to " + price(s.poiTop) + " · 50% at " + price(mid) + " · swept " + lv + " " + price(s.lvl) + " · " + (s.state == 1 ? "open until " + clock(s.confT + iPend * HR) : s.why + " " + clock(s.endT)) + " · " + CR
+                    if iZones
+                        zoneBox(s.poiT, pEnd, s.poiTop, s.poiBot, s.state == 1 ? (s.dir == 1 ? bullFill : bearFill) : color.new(grey, 92))
+                        seg(s.poiT, pEnd, mid, grey, 1, 1)
+                        string poiCaption = "POI " + tfName(s.poiTf) + " " + (s.state == 1 ? "50%" : s.tapped ? "50% tapped" : "× " + s.why)
+                        tag(pEnd, mid, poiCaption + (iPrices ? " " + price(mid) : ""), c, tip, s.state == 1 ? label.style_label_left : label.style_label_right)
+                    if iZones and not na(s.closeLvl)
+                        seg(s.poiT, pEnd, s.closeLvl, c, 2, 1)
+                        if s.state == 1
+                            tag(now, s.closeLvl, "MSNR " + tfName(s.closeTf) + (iPrices ? " " + price(s.closeLvl) : ""), c, "close level from the " + tfName(s.closeTf) + " line, inside the far half of the block")
+                    if iRange and not na(s.far)
+                        int rangeEnd = na(s.rangeEndT) ? pEnd : math.min(s.rangeEndT, pEnd)
+                        if rangeEnd > s.confT
+                            seg(s.confT, rangeEnd, s.far, ink, 2, 1)
+                            tag(rangeEnd, s.far, "RANGE" + (s.dir == 1 ? " H" : " L") + (iPrices ? " " + price(s.far) : ""), ink, "far side of the pre-sweep span")
+                    if full and not na(s.oteLo) and not na(s.oteHi)
+                        for r in array.from(0.62, 0.705, 0.79)
+                            float y = s.oteHi + (s.oteLo - s.oteHi) * r
+                            int fibEnd = math.min(pEnd, s.confT + 20 * barMs)
+                            seg(s.confT, fibEnd, y, grey, 2, 1)
+                            tag(fibEnd, y, str.tostring(r), grey, "ote level from the last protected " + sideName(s.dir))
+
+    flushTags()
+
+var table board = table.new(iPanelPos == "Top Right" ? position.top_right : iPanelPos == "Bottom Right" ? position.bottom_right : iPanelPos == "Top Left" ? position.top_left : position.bottom_left, 2, 7, border_width = 0, frame_width = 0)
+
+row(int r, string k, string v, string tip) =>
+    table.cell(board, 0, r, k, text_color = color.new(chart.fg_color, 45), text_size = size.tiny, text_font_family = font.family_monospace, text_halign = text.align_left)
+    table.cell(board, 1, r, v, text_color = chart.fg_color, bgcolor = color.new(grey, 90), text_size = size.tiny, text_font_family = font.family_monospace, text_halign = text.align_left, tooltip = tip)
+    true
+
+stageText(int d) =>
+    string out = "-"
+    for s in setups
+        if s.dir == d and s.live
+            if s.state == 0
+                out := "IDM " + s.kind + " " + price(s.lvl) + " · " + (na(s.run) ? "no swing to break yet" : tfName(iStructTf) + " close " + (d == 1 ? "above " : "below ") + price(s.run))
+            else
+                out := "RBOS · POI " + tfName(s.poiTf) + " 50% " + price((s.poiTop + s.poiBot) / 2)
+    out
+
+if barstate.islast and iPanel
+    table.clear(board, 0, 0, 1, 6)
+    row(0, "LIT AMD", showDraw ? "Concepts" + MARK : "Use a standard 1m chart", CR)
+    if showDraw
+        string htf = X.bias == 1 ? " up" : X.bias == -1 ? " down" : " unset"
+        row(1, "Structure", tfName(iLiqTf) + htf + " · " + tfName(iStructTf) + " RBOS", "last confirmed liquidity-timeframe swing break")
+        row(2, "Low side", stageText(1), "latest active annotation on each side")
+        row(3, "High side", stageText(-1), "latest active annotation on each side")
+        row(4, "Raw → RBOS", str.tostring(X.raw) + " → " + str.tostring(X.armed) + " → " + str.tostring(X.broken), "raw level crosses with contact → armed annotations → confirmed breaks, over loaded bars")
+        if not iCompact
+            row(5, "Skipped", str.tostring(X.capped) + " cap · " + (X.blocked == "" ? "-" : X.blocked), "total missed to active cap and latest reason")
+        else
+            row(5, "Cap", str.tostring(X.capped), "level sweeps skipped at the active annotation cap")
+    row(6, "Credit", "free · " + HANDLE, CR)

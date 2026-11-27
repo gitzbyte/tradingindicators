@@ -1,0 +1,208 @@
+//@version=6
+indicator("SMT", shorttitle = "SMT", overlay = true, max_labels_count = 500, max_lines_count = 500)
+
+const int PAIR_WINDOW  = 1
+const int GAP_BARS     = 60
+const int HTF_GAP_BARS = 20
+
+const string G_PAIR = "Correlated Symbol"
+const string G_SMT  = "SMT"
+const string G_HTF  = "HTF SMT"
+const string G_DISP = "Display"
+
+pairMode  = input.string("Auto", "Pair", options = ["Auto", "Manual"], inline = "pair", group = G_PAIR)
+pairInput = input.symbol("CME_MINI:ES1!", "", inline = "pair", tooltip = "Auto: NQ-ES, MNQ-MES, YM-ES, MYM-MES, same contract as the chart. Manual: the symbol picked here.", group = G_PAIR)
+
+sensitivity = input.string("Medium", "Sensitivity", options = ["Low", "Medium", "High", "Custom"], tooltip = "How big a swing has to be to count. Low: 15 bars each side. Medium: 8. High: 3. Custom uses the length below.", group = G_SMT)
+customLen   = input.int(5, "Custom swing length", minval = 1, maxval = 50, group = G_SMT)
+
+htfOn     = input.bool(true, "Show", inline = "htf", group = G_HTF)
+htfFrame  = input.timeframe("15", "", inline = "htf", tooltip = "Swings on this higher timeframe, drawn on the chart you're on. Must be higher than the chart timeframe.", group = G_HTF)
+htfLen    = input.int(3, "HTF swing length", minval = 1, maxval = 20, group = G_HTF)
+
+lineCol   = input.color(#000000, "Color", inline = "line", group = G_DISP)
+lineStyle = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "line", group = G_DISP)
+maxShown  = input.int(20, "Max visible", minval = 1, maxval = 200, group = G_DISP)
+lookback  = input.string("1 Week", "Lookback Period", options = ["1 Day", "1 Week", "1 Month", "Max"], group = G_DISP)
+labelSize = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal", "Large"], group = G_DISP)
+
+swingLen = switch sensitivity
+    "Low"    => 15
+    "High"   => 3
+    "Custom" => customLen
+    => 8
+
+type Swing
+    float price
+    float pairPrice
+    int   time
+    bool  used
+
+type Layer
+    string tag
+    int    rank
+    int    maxGapMs
+    Swing  lastHigh
+    Swing  lastLow
+
+color clear = color.new(color.black, 100)
+
+labelSz() =>
+    switch labelSize
+        "Tiny"   => size.tiny
+        "Normal" => size.normal
+        "Large"  => size.large
+        => size.small
+
+lineStyleValue() => lineStyle == "Dashed" ? line.style_dashed : lineStyle == "Solid" ? line.style_solid : line.style_dotted
+
+priceText(float p) => str.tostring(p, format.mintick)
+
+timeframeName(string tf) =>
+    sec = timeframe.in_seconds(tf)
+    sec < 3600 ? str.tostring(int(sec / 60)) + "m" : sec < 86400 ? str.tostring(int(sec / 3600)) + "H" : tf
+
+autoPair = switch syminfo.root
+    "NQ"  => "ES"
+    "ES"  => "NQ"
+    "MNQ" => "MES"
+    "MES" => "MNQ"
+    "YM"  => "ES"
+    "MYM" => "MES"
+    => ""
+manual   = pairMode == "Manual"
+pairSym  = manual ? pairInput : autoPair == "" ? "" : (syminfo.root == "YM" or syminfo.root == "MYM") ? "CME_MINI:" + autoPair + "1!" : str.replace(syminfo.tickerid, syminfo.root, autoPair)
+pairName = manual ? array.last(str.split(pairInput, ":")) : autoPair
+hasPair  = pairSym != ""
+[pairHigh, pairLow] = request.security(hasPair ? pairSym : syminfo.tickerid, timeframe.period, [high, low], ignore_invalid_symbol = true)
+
+lookbackMs = switch lookback
+    "1 Day"   => 86400000
+    "1 Week"  => 7 * 86400000
+    "1 Month" => 31 * 86400000
+    => na
+
+window    = math.min(PAIR_WINDOW, swingLen)
+swingHigh = ta.pivothigh(high, swingLen, swingLen)
+swingLow  = ta.pivotlow(low, swingLen, swingLen)
+swingTime = time[swingLen]
+
+pairExtreme(bool atHigh) =>
+    e = float(na)
+    for i = swingLen - window to swingLen + window
+        v = atHigh ? pairHigh[i] : pairLow[i]
+        if not na(v)
+            e := na(e) ? v : atHigh ? math.max(e, v) : math.min(e, v)
+    e
+
+pairAtHigh = not na(swingHigh) ? pairExtreme(true) : na
+pairAtLow  = not na(swingLow) ? pairExtreme(false) : na
+
+htfActive = htfOn and hasPair and timeframe.in_seconds(htfFrame) > timeframe.in_seconds()
+htfSwings(int len) =>
+    [ta.pivothigh(high, len, len)[1], ta.pivotlow(low, len, len)[1], time[len + 1]]
+htfPairWindow(int len, int w) =>
+    [ta.highest(high, 2 * w + 1)[len - w + 1], ta.lowest(low, 2 * w + 1)[len - w + 1]]
+[htfHigh, htfLow, htfTime] = request.security(syminfo.tickerid, htfFrame, htfSwings(htfLen), lookahead = barmerge.lookahead_on)
+[htfPairHigh, htfPairLow]  = request.security(hasPair ? pairSym : syminfo.tickerid, htfFrame, htfPairWindow(htfLen, math.min(PAIR_WINDOW, htfLen)), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+htfNewBar = htfActive and timeframe.change(htfFrame)
+
+htfSec    = timeframe.in_seconds(htfFrame)
+searchBack = math.min(int((htfLen + 2) * htfSec / timeframe.in_seconds()), 4900)
+
+wickTime(bool atHigh, float price, int barOpen) =>
+    result = barOpen
+    found = false
+    for i = 0 to searchBack
+        if not found and time[i] >= barOpen and time[i] < barOpen + htfSec * 1000 and (atHigh ? high[i] == price : low[i] == price)
+            result := time[i]
+            found := true
+    result
+
+var chartLayer = Layer.new(timeframeName(timeframe.period), 0, GAP_BARS * timeframe.in_seconds() * 1000, na, na)
+var htfLayer = Layer.new(timeframeName(htfFrame), 1, HTF_GAP_BARS * timeframe.in_seconds(htfFrame) * 1000, na, na)
+var array<line>  lines  = array.new<line>()
+var array<label> labels = array.new<label>()
+var array<int>    ranks  = array.new<int>()
+var array<string> tags   = array.new<string>()
+var array<string> tips   = array.new<string>()
+
+mergeLabels() =>
+    n = labels.size()
+    for i = 0 to n - 1
+        label current = labels.get(i)
+        y = current.get_y()
+        first = true
+        if i > 0
+            for j = 0 to i - 1
+                if labels.get(j).get_y() == y
+                    first := false
+        if first
+            names = ""
+            tip = ""
+            for r = 0 to 1
+                for k = 0 to n - 1
+                    if ranks.get(k) == r and labels.get(k).get_y() == y
+                        names := names + (names == "" ? "" : " | ") + tags.get(k)
+                        tip := tip + (tip == "" ? "" : "\n") + tips.get(k)
+            current.set_text("SMT [" + names + "]")
+            current.set_tooltip(tip)
+        else
+            current.set_text("")
+    true
+
+drawSMT(Layer l, int dir, Swing a, Swing b, string tip) =>
+    lines.push(line.new(a.time, a.price, b.time, b.price, xloc = xloc.bar_time, color = lineCol, style = lineStyleValue()))
+    labels.push(label.new(b.time, b.price, "SMT [" + l.tag + "]", xloc = xloc.bar_time, color = clear, style = dir == -1 ? label.style_label_down : label.style_label_up, textcolor = lineCol, size = labelSz(), tooltip = tip, text_font_family = font.family_monospace))
+    ranks.push(l.rank)
+    tags.push(l.tag)
+    tips.push(tip)
+    if lines.size() > maxShown
+        lines.shift().delete()
+        labels.shift().delete()
+        ranks.shift()
+        tags.shift()
+        tips.shift()
+    mergeLabels()
+    true
+
+newSwing(Layer l, int dir, float price, float pairPrice, int t) =>
+    atHigh = dir == -1
+    found = false
+    current = Swing.new(price, pairPrice, t, false)
+    previous = atHigh ? l.lastHigh : l.lastLow
+    if not na(previous) and not na(pairPrice) and not na(previous.pairPrice) and t - previous.time <= l.maxGapMs and not previous.used
+        chartBroke = atHigh ? price > previous.price : price < previous.price
+        pairBroke = atHigh ? pairPrice > previous.pairPrice : pairPrice < previous.pairPrice
+        if chartBroke != pairBroke
+            found := true
+            current.used := true
+            broke = atHigh ? " higher high " : " lower low "
+            held = atHigh ? " lower high " : " higher low "
+            tip = (atHigh ? "Bearish" : "Bullish") + " SMT [" + l.tag + "]" + "\n" + syminfo.root + (chartBroke ? broke : held) + priceText(previous.price) + " > " + priceText(price) + "\n" + pairName + (pairBroke ? broke : held) + priceText(previous.pairPrice) + " > " + priceText(pairPrice)
+            if na(lookbackMs) or t >= last_bar_time - lookbackMs
+                drawSMT(l, dir, previous, current, tip)
+    if atHigh
+        l.lastHigh := current
+    if not atHigh
+        l.lastLow := current
+    found
+
+bearish = false
+bullish = false
+htfBearish = false
+htfBullish = false
+
+if hasPair and not na(swingHigh)
+    bearish := newSwing(chartLayer, -1, swingHigh, pairAtHigh, swingTime)
+if hasPair and not na(swingLow)
+    bullish := newSwing(chartLayer, 1, swingLow, pairAtLow, swingTime)
+if htfNewBar and not na(htfHigh)
+    htfBearish := newSwing(htfLayer, -1, htfHigh, htfPairHigh, wickTime(true, htfHigh, htfTime))
+if htfNewBar and not na(htfLow)
+    htfBullish := newSwing(htfLayer, 1, htfLow, htfPairLow, wickTime(false, htfLow, htfTime))
+
+alertcondition(bearish, "SMT - Bearish", "Bearish SMT vs the pair on {{ticker}} at {{close}}")
+alertcondition(bullish, "SMT - Bullish", "Bullish SMT vs the pair on {{ticker}} at {{close}}")
+alertcondition(htfBearish, "SMT - Bearish HTF", "Bearish HTF SMT vs the pair on {{ticker}} at {{close}}")
+alertcondition(htfBullish, "SMT - Bullish HTF", "Bullish HTF SMT vs the pair on {{ticker}} at {{close}}")

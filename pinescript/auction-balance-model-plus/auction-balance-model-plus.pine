@@ -1,0 +1,686 @@
+//@version=6
+indicator("Auction Balance Model+", shorttitle = "AMT+", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_bars_back = 1000)
+
+const string NY = "America/New_York"
+const int MIN_MS = 60000
+const int NB = 900
+
+const string G_M = "Model"
+const string G_V = "Value"
+const string G_D = "Chart"
+const string G_S = "Colors & sizes"
+const string G_P = "Panel"
+
+string iSetup = input.string("Both", "Setups", options = ["Both", "Value fade", "Discovery continuation"], group = G_M, tooltip = "Value fade: in balance, price taps the edge of value and is faded back toward the point of control. Discovery continuation: after price closes out of value, the pullback to the broken value edge is traded with the move. Both runs whichever matches the current state.")
+string iRules = input.string("Core", "Rules", options = ["Core", "Filtered"], group = G_M, tooltip = "Core uses only the touch rules. Filtered adds a rejection close on the tap bar, a minimum reward to risk, and the trade window.")
+string iDir = input.string("Both", "Trade direction", options = ["Both", "Long only", "Short only"], group = G_M)
+int iHold = input.int(2, "Closes to confirm a state", minval = 1, maxval = 10, group = G_M, tooltip = "Consecutive closes beyond value that mark price discovery. The same number of closes back inside value returns the market to balance.")
+int iFormMin = input.int(30, "Value forms after (min)", minval = 5, maxval = 240, group = G_M, tooltip = "Minutes after the session starts before the value area is trusted. No setups arm before this.")
+float iArmPct = input.float(30, "Arm distance (% of value width)", minval = 5, maxval = 100, step = 5, group = G_M, tooltip = "How close price has to be to the value edge before a limit is placed there.")
+int iPendMin = input.int(120, "Cancel limit after (min)", minval = 5, maxval = 720, group = G_M)
+float iStopPct = input.float(20, "Stop distance (% of value width)", minval = 5, maxval = 100, step = 5, group = G_M, tooltip = "How far past the value edge the stop sits. Set by the script, not by a fixed rule.")
+int iStopTk = input.int(4, "Minimum stop distance (ticks)", minval = 1, maxval = 200, group = G_M)
+float iMinRR = input.float(1.0, "Min reward to risk (Filtered)", minval = 0.5, step = 0.25, group = G_M, tooltip = "Filtered only. A setup whose first target is closer than this many R is not armed and the panel says why.")
+string iHours = input.session("0930-1600", "Trade window (Filtered)", group = G_M, tooltip = "New York time. Filtered arms only inside it and closes open trades when it ends.")
+bool iBE = input.bool(false, "Move stop to entry after TP1", group = G_M)
+int iMaxSetups = input.int(6, "Max setups at once", minval = 1, maxval = 20, group = G_M, tooltip = "Pending and open setups tracked together. Past this a new setup is not created and the panel says SETUP CAP. Chart limits below never change this.")
+float iRisk = input.float(300, "Risk per trade ($)", minval = 0, step = 25, group = G_M)
+bool iSizeOn = input.bool(false, "Sizing on entry label", group = G_M, tooltip = "Adds the contract count and dollar risk to the entry tag. Off keeps just the signal; the numbers stay in the tag tooltip.")
+
+string iSrc = input.string("Session profile", "Value source", options = ["Session profile", "Session VWAP"], group = G_V, tooltip = "Session profile: value area and point of control of the session volume profile. Session VWAP: VWAP in the middle with bands at the chosen number of standard deviations as the value edges.")
+float iVaPct = input.float(70, "Value area (%)", minval = 50, maxval = 90, step = 5, group = G_V)
+int iBinTk = input.int(4, "Profile bin (ticks)", minval = 1, maxval = 200, group = G_V, tooltip = "Price bucket size of the profile. 4 ticks is 1 point on NQ and ES.")
+float iSd = input.float(1.0, "VWAP band (std dev)", minval = 0.5, maxval = 3, step = 0.25, group = G_V)
+int iVaStep = input.int(1, "Value update (min)", minval = 1, maxval = 30, group = G_V, tooltip = "How often the profile value area is recalculated. 1 recalculates on every bar. Higher is faster to load on long 1 minute histories but the value edges lag by up to this many minutes. Same result on history and live.")
+int iSessHr = input.int(18, "Session starts (NY hour)", minval = 0, maxval = 23, group = G_V, tooltip = "The profile and VWAP restart at this hour, New York time. 18 is the futures open.")
+
+string iMode = input.string("Minimal", "Detail level", options = ["Minimal", "Full"], group = G_D, tooltip = "Minimal: value zone, state tags and setups. Full: adds the prior session value.")
+string iTfLimit = input.timeframe("15", "Hide above timeframe", group = G_D, tooltip = "Drawings are hidden on charts above this. Setups are still tracked and the panel still updates.")
+string iLook = input.string("1 Week", "How far back", options = ["1 Day", "1 Week", "1 Month", "Max"], group = G_D)
+int iMaxVis = input.int(8, "Closed trades shown", minval = 1, maxval = 40, group = G_D, tooltip = "Only limits what is drawn. Active setups always draw.")
+int iTagMax = input.int(8, "State tags shown", minval = 1, maxval = 30, group = G_D, tooltip = "Only limits what is drawn.")
+bool iHideDone = input.bool(true, "Hide stopped-out trades", group = G_D, tooltip = "Hides trades that ended in STOP, TP1>SL or TIME. Winners, break-even trades and active setups stay.")
+bool iStage = input.bool(true, "Show state tags", group = G_D)
+bool iPend = input.bool(true, "Show pending setups", group = G_D, tooltip = "The dashed limit with its stop and targets while the model waits. Never alerts.")
+bool iPlan = input.bool(true, "Show SL / TP lines", group = G_D)
+bool iLabels = input.bool(true, "Show labels", group = G_D, tooltip = "Off gives lines and zones only. The panel is controlled separately.")
+bool iXText = input.bool(true, "Show SL / TP text", group = G_D)
+bool iPrices = input.bool(true, "Show prices on SL / TP", group = G_D)
+bool iResTxt = input.bool(false, "Show result on closed trades", group = G_D, tooltip = "Adds TP2, STOP etc. to the entry label of closed trades.")
+bool iLvLbl = input.bool(true, "Show value level labels", group = G_D)
+bool iShowPd = input.bool(true, "Prior session value (Full)", group = G_D)
+bool iHist = input.bool(true, "Show volume profile", group = G_D, tooltip = "Draws the session volume profile from the session open, with the value area tinted and the point of control bar highlighted. Works with either value source and in both detail levels.")
+int iHistW = input.int(30, "Profile width (bars)", minval = 5, maxval = 150, group = G_D)
+int histTr = input.int(70, "Profile transparency", minval = 30, maxval = 95, group = G_D, tooltip = "Value area bars use this transparency. Bars outside value are fainter.")
+int iExt = input.int(12, "Line extension (bars)", minval = 2, maxval = 100, group = G_D)
+int iTail = input.int(6, "Entry line length (bars)", minval = 1, maxval = 60, group = G_D)
+
+string iPreset = input.string("Default", "Style preset", options = ["Default", "Clean"], group = G_S, tooltip = "Clean draws everything in black.")
+color cLong = input.color(#2962FF, "Long", inline = "side", group = G_S)
+color cShort = input.color(#F23645, "Short", inline = "side", group = G_S)
+color cEdge = input.color(#787B86, "Value edges", inline = "ed", group = G_S)
+int edgeW = input.int(1, "", minval = 1, maxval = 4, inline = "ed", group = G_S)
+color cPoc = input.color(#D9902B, "Point of control", inline = "pc", group = G_S)
+string pocSt = input.string("Line", "", options = ["Line", "Dotted"], inline = "pc", group = G_S)
+int pocW = input.int(1, "", minval = 1, maxval = 4, inline = "pc", group = G_S)
+color cFill = input.color(#787B86, "Value zone", inline = "fl", group = G_S)
+int fillTr = input.int(92, "", minval = 50, maxval = 98, inline = "fl", group = G_S)
+color cRisk = input.color(#000000, "SL / TP", inline = "rk", group = G_S)
+string riskSt = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "rk", group = G_S)
+int riskW = input.int(1, "", minval = 1, maxval = 4, inline = "rk", group = G_S)
+color cBe = input.color(#FF9800, "Break-even", group = G_S)
+string pendSt = input.string("Dashed", "Pending line style", options = ["Solid", "Dashed", "Dotted"], group = G_S)
+int pendT = input.int(60, "Pending transparency", minval = 0, maxval = 100, group = G_S, tooltip = "The waiting limit uses the setup's blue or red at this transparency and turns solid when it fills.")
+int eW = input.int(2, "Entry line width", minval = 1, maxval = 4, group = G_S)
+string lSz = input.string("Tiny", "Text size: value and state", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_S)
+string xSz = input.string("Tiny", "Text size: SL / TP", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_S)
+string eSz = input.string("Small", "Text size: entry", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_S)
+
+bool iPanel = input.bool(true, "Show panel", inline = "pn", group = G_P)
+bool iPanelBg = input.bool(true, "Card background", inline = "pn", group = G_P)
+string iPanelPos = input.string("Top Right", "Position", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = G_P)
+string iPanelSz = input.string("Small", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = G_P)
+bool iCompact = input.bool(false, "Compact", group = G_P, tooltip = "Keeps only the title, state, setup counts and last result.")
+
+f_style(string v) => v == "Solid" ? line.style_solid : v == "Dashed" ? line.style_dashed : line.style_dotted
+f_size(string v) => v == "Huge" ? size.huge : v == "Large" ? size.large : v == "Normal" ? size.normal : v == "Small" ? size.small : size.tiny
+f_px(float p) => na(p) ? "-" : str.tostring(p, format.mintick)
+f_pos(string v) => v == "Bottom Right" ? position.bottom_right : v == "Top Left" ? position.top_left : v == "Bottom Left" ? position.bottom_left : position.top_right
+f_res(int r) => r == 1 ? "STOP" : r == 2 ? "TP1" : r == 3 ? "TP2" : r == 4 ? "BE" : r == 5 ? "TIME" : r == 6 ? "TP1>SL" : "-"
+f_stTxt(int s) => s == 1 ? "BALANCE" : s == 2 ? "DISCOVERY UP" : s == 3 ? "DISCOVERY DOWN" : "FORMING"
+
+bool clean = iPreset == "Clean"
+f_c(color c) => clean ? #000000 : c
+
+bool full = iMode == "Full"
+bool okTf = timeframe.in_seconds() < 86400
+bool showDraw = okTf and timeframe.in_seconds() <= timeframe.in_seconds(iTfLimit)
+int lbMs = iLook == "1 Day" ? 86400000 : iLook == "1 Week" ? 604800000 : iLook == "1 Month" ? 2592000000 : 0
+float binSz = iBinTk * syminfo.mintick
+bool needProf = iSrc == "Session profile" or (iHist and showDraw)
+int sessOff = (24 - iSessHr) * 3600000
+bool allowL = iDir != "Short only"
+bool allowS = iDir != "Long only"
+
+type Setup
+    int kind
+    int dir
+    int st = 0
+    float entry
+    float sl
+    float slNow
+    float tp1
+    float tp2
+    float stopD
+    float ext
+    int tArm
+    int tFill
+    int tEnd
+    int bArm
+    int bFill
+    int bEnd
+    int res = 0
+    bool t1 = false
+    bool drawn = false
+    bool fin = false
+    bool counted = false
+    int cons = 0
+    float usd = 0.0
+    line lE
+    line lS
+    line lT1
+    line lT2
+    line lB
+    label gE
+    label gS
+    label gT1
+    label gT2
+
+var array<Setup> setups = array.new<Setup>()
+var array<label> tags = array.new<label>()
+var array<box> hbx = array.new<box>()
+var array<float> prof = array.new<float>(NB, 0.0)
+var float pBase = na
+var int pLo = na
+var int pHi = na
+var float pTot = 0.0
+var float pkV = 0.0
+var int pkI = 0
+var int lastVaT = 0
+
+var float vah = na
+var float poc = na
+var float val = na
+var float pdH = na
+var float pdP = na
+var float pdL = na
+var int st = 0
+var int upC = 0
+var int dnC = 0
+var int inC = 0
+var float discExt = na
+var bool fLok = true
+var bool fSok = true
+var bool cLok = false
+var bool cSok = false
+var float cLx = na
+var float cSx = na
+var int sessBar = 0
+var int sessT = 0
+var string blk = "-"
+var string lastRes = "-"
+var int nTp1 = 0
+var int nStop = 0
+var int nOther = 0
+var int nFade = 0
+var int nCont = 0
+var label lbV = na
+var label lbP = na
+var label lbL = na
+var label lbPH = na
+var label lbPP = na
+var label lbPL = na
+var table pn = na
+
+bool fireL = false
+bool fireS = false
+
+int dayKey = dayofmonth(time + sessOff, NY)
+bool newSess = barstate.isfirst or dayKey != nz(dayKey[1], dayKey)
+[vw, vwU, vwL] = ta.vwap(hlc3, newSess, iSd)
+bool inWin = not na(time(timeframe.period, iHours, NY))
+float hiN = ta.highest(high, iHold)
+float loN = ta.lowest(low, iHold)
+
+f_sig(Setup s) => (s.kind == 1 ? "VF" : "DC") + (s.dir == 1 ? "+" : "-")
+
+f_clr(Setup s) =>
+    line.delete(s.lE)
+    line.delete(s.lS)
+    line.delete(s.lT1)
+    line.delete(s.lT2)
+    line.delete(s.lB)
+    label.delete(s.gE)
+    label.delete(s.gS)
+    label.delete(s.gT1)
+    label.delete(s.gT2)
+    s.lE := na
+    s.lS := na
+    s.lT1 := na
+    s.lT2 := na
+    s.lB := na
+    s.gE := na
+    s.gS := na
+    s.gT1 := na
+    s.gT2 := na
+
+f_lab(int x, float y, string t, color tc, string sz, string tip) =>
+    label.new(x, y, t, xloc.bar_index, yloc.price, color.new(color.white, 100), label.style_label_left, tc, f_size(sz), text_font_family = font.family_monospace, tooltip = tip)
+
+f_tip(Setup s) =>
+    string nm = s.kind == 1 ? "Value fade" : "Discovery continuation"
+    string why = s.kind == 1 ? "Balance. Price tapped the value edge; the first target is the point of control, then the other side of value." : "Discovery. Price closed out of value; the entry is the pullback to the broken value edge."
+    nm + (s.dir == 1 ? " long" : " short") + "\nEntry " + f_px(s.entry) + "  Stop " + f_px(s.sl) + "\nTP1 " + f_px(s.tp1) + "  TP2 " + f_px(s.tp2) + "\n" + str.tostring(s.cons) + " contracts, risk $" + str.tostring(s.usd, "#") + "\n" + why
+
+f_new(int k, int d, float e, float sl, float t1, float t2, float sd, float ex) =>
+    float ppc = sd * syminfo.pointvalue
+    int n = ppc > 0 ? int(math.floor(iRisk / ppc)) : 0
+    Setup.new(kind = k, dir = d, entry = e, sl = sl, slNow = sl, tp1 = t1, tp2 = t2, stopD = sd, ext = ex, tArm = time, bArm = bar_index, cons = n, usd = n * ppc)
+
+f_active() =>
+    int n = 0
+    for s in setups
+        if s.st < 2
+            n += 1
+    n
+
+f_has(int k, int d) =>
+    bool r = false
+    for s in setups
+        if s.st == 0 and s.kind == k and s.dir == d
+            r := true
+    r
+
+f_draw(Setup s, int bi) =>
+    f_clr(s)
+    s.drawn := false
+    bool hide = s.st == 2 and iHideDone and (s.res == 1 or s.res == 5 or s.res == 6)
+    bool old = s.st == 2 and lbMs > 0 and (timenow - s.tEnd) > lbMs
+    if showDraw and not hide and not old and s.st < 3
+        s.drawn := true
+        color cd = s.dir == 1 ? f_c(cLong) : f_c(cShort)
+        color cr = f_c(cRisk)
+        string tip = f_tip(s)
+        if s.st == 0
+            if iPend
+                int x2 = bi + iExt
+                color cp = color.new(cd, pendT)
+                color cq = color.new(cr, pendT)
+                s.lE := line.new(s.bArm, s.entry, x2, s.entry, color = cp, style = f_style(pendSt), width = 1)
+                if iPlan
+                    s.lS := line.new(s.bArm, s.sl, x2, s.sl, color = cq, style = f_style(pendSt), width = 1)
+                    s.lT1 := line.new(s.bArm, s.tp1, x2, s.tp1, color = cq, style = f_style(pendSt), width = 1)
+                if iLabels
+                    s.gE := f_lab(x2, s.entry, f_sig(s) + "? " + f_px(s.entry), cp, eSz, tip)
+        else
+            int xe = s.bFill + iTail
+            int x2 = s.st == 1 ? bi + iExt : math.max(s.bEnd, s.bFill + 1)
+            s.lE := line.new(s.bFill, s.entry, xe, s.entry, color = cd, style = line.style_solid, width = eW)
+            if iPlan
+                s.lS := line.new(s.bFill, s.sl, x2, s.sl, color = cr, style = f_style(riskSt), width = riskW)
+                s.lT1 := line.new(s.bFill, s.tp1, x2, s.tp1, color = cr, style = f_style(riskSt), width = riskW)
+                s.lT2 := line.new(s.bFill, s.tp2, x2, s.tp2, color = cr, style = f_style(riskSt), width = riskW)
+                if iBE and s.t1
+                    s.lB := line.new(s.bFill, s.entry, x2, s.entry, color = cBe, style = line.style_dotted, width = riskW)
+            if iLabels
+                string et = f_sig(s) + (iSizeOn ? " " + str.tostring(s.cons) + " contracts = $" + str.tostring(s.usd, "#") : "") + (iResTxt and s.st == 2 ? " " + f_res(s.res) : "")
+                s.gE := f_lab(xe, s.entry, et, cd, eSz, tip)
+                if iPlan and (iXText or iPrices)
+                    string ts = (iXText ? "SL" : "") + (iXText and iPrices ? " " : "") + (iPrices ? f_px(s.sl) : "")
+                    string t1s = (iXText ? "TP1" : "") + (iXText and iPrices ? " " : "") + (iPrices ? f_px(s.tp1) : "")
+                    string t2s = (iXText ? "TP2" : "") + (iXText and iPrices ? " " : "") + (iPrices ? f_px(s.tp2) : "")
+                    s.gS := f_lab(x2, s.sl, ts, cr, xSz, tip)
+                    s.gT1 := f_lab(x2, s.tp1, t1s, cr, xSz, tip)
+                    s.gT2 := f_lab(x2, s.tp2, t2s, cr, xSz, tip)
+
+f_tag(string t, float y, color c, string tip) =>
+    label r = na
+    if iStage and showDraw
+        r := label.new(bar_index, y, t, xloc.bar_index, yloc.price, color.new(color.white, 100), label.style_label_left, c, f_size(lSz), text_font_family = font.family_monospace, tooltip = tip)
+    r
+
+f_va(array<float> a, float base, float bin, int lo0, int hi0, int pk, float tot, float pct) =>
+    float acc = a.get(pk)
+    float need = tot * pct / 100.0
+    int lo = pk
+    int hi = pk
+    while acc < need and (lo > lo0 or hi < hi0)
+        float up = hi < hi0 ? a.get(hi + 1) : -1.0
+        float dn = lo > lo0 ? a.get(lo - 1) : -1.0
+        if up >= dn
+            hi += 1
+            acc += up
+        else
+            lo -= 1
+            acc += dn
+    [base + (hi + 1) * bin, base + (pk + 0.5) * bin, base + lo * bin]
+
+if barstate.isconfirmed and okTf
+
+    if newSess
+        if not na(vah) and not na(val)
+            pdH := vah
+            pdP := poc
+            pdL := val
+        array.fill(prof, 0.0)
+        pBase := open - (NB / 2) * binSz
+        pLo := na
+        pHi := na
+        pTot := 0.0
+        pkV := 0.0
+        pkI := 0
+        lastVaT := 0
+        st := 0
+        upC := 0
+        dnC := 0
+        inC := 0
+        discExt := na
+        fLok := true
+        fSok := true
+        cLok := false
+        cSok := false
+        cLx := na
+        cSx := na
+        sessBar := bar_index
+        sessT := time
+        vah := na
+        poc := na
+        val := na
+
+    bool aged = (time - sessT) / MIN_MS >= iFormMin
+    if needProf
+        int i0 = math.max(0, math.min(NB - 1, int(math.floor((low - pBase) / binSz))))
+        int i1 = math.max(0, math.min(NB - 1, int(math.floor((high - pBase) / binSz))))
+        float vv = volume > 0 ? volume : 1.0
+        float share = vv / (i1 - i0 + 1)
+        for k = i0 to i1
+            float nv = prof.get(k) + share
+            prof.set(k, nv)
+            if nv > pkV
+                pkV := nv
+                pkI := k
+        pTot += vv
+        pLo := na(pLo) ? i0 : math.min(pLo, i0)
+        pHi := na(pHi) ? i1 : math.max(pHi, i1)
+    if iSrc == "Session profile"
+        if aged and (time - lastVaT) >= iVaStep * MIN_MS
+            [a1, a2, a3] = f_va(prof, pBase, binSz, pLo, pHi, pkI, pTot, iVaPct)
+            if a1 > a3
+                vah := a1
+                poc := a2
+                val := a3
+                lastVaT := time
+    else if aged and not na(vwU) and not na(vwL) and vwU > vwL
+        vah := vwU
+        poc := vw
+        val := vwL
+
+    bool formed = aged and not na(vah)
+
+    int prevSt = st
+    if formed
+        upC := close > vah ? upC + 1 : 0
+        dnC := close < val ? dnC + 1 : 0
+        inC := close <= vah and close >= val ? inC + 1 : 0
+        if st == 0
+            st := 1
+        if upC >= iHold and st != 2
+            st := 2
+            discExt := hiN
+            cLok := true
+            cLx := na
+        else if dnC >= iHold and st != 3
+            st := 3
+            discExt := loN
+            cSok := true
+            cSx := na
+        else if (st == 2 or st == 3) and inC >= iHold
+            st := 1
+            fLok := true
+            fSok := true
+        if st == 2
+            discExt := math.max(nz(discExt, high), high)
+        if st == 3
+            discExt := math.min(nz(discExt, low), low)
+        if st == 1
+            if close >= poc
+                fLok := true
+            if close <= poc
+                fSok := true
+        if st == 2 and not cLok and not na(cLx) and high > cLx
+            cLok := true
+        if st == 3 and not cSok and not na(cSx) and low < cSx
+            cSok := true
+        if st != prevSt
+            label tg = na
+            if st == 1
+                tg := f_tag(prevSt == 0 ? "BAL" : "NEW BAL", poc, f_c(cEdge), "Balance. Price is rotating inside value; value edges are faded toward the point of control.")
+            else if st == 2
+                tg := f_tag("DISC ▲", vah, f_c(cLong), "Discovery up. Price closed out of value; pullbacks to the value high are traded with the move.")
+            else if st == 3
+                tg := f_tag("DISC ▼", val, f_c(cShort), "Discovery down. Price closed out of value; pullbacks to the value low are traded with the move.")
+            if not na(tg)
+                tags.push(tg)
+                if tags.size() > iTagMax
+                    label.delete(tags.shift())
+
+    bool flat = newSess or (iRules == "Filtered" and not inWin)
+    for s in setups
+        if s.st == 0
+            bool filled = false
+            bool kill = newSess
+            string why = "new session"
+            if not kill
+                bool tapped = s.dir == 1 ? low <= s.entry : high >= s.entry
+                if tapped
+                    if s.kind == 1
+                        bool rej = iRules == "Core" or (s.dir == 1 ? close > s.entry : close < s.entry)
+                        if rej
+                            filled := true
+                        else
+                            kill := true
+                            why := "no rejection close"
+                    else
+                        bool hold = s.dir == 1 ? close >= s.entry : close <= s.entry
+                        if hold
+                            filled := true
+                        else
+                            kill := true
+                            why := "edge lost"
+            if not filled and not kill
+                bool stateBad = s.kind == 1 ? st != 1 : st != (s.dir == 1 ? 2 : 3)
+                if stateBad
+                    kill := true
+                    why := "state changed"
+                else if iRules == "Filtered" and not inWin
+                    kill := true
+                    why := "window closed"
+                else if time - s.tArm > iPendMin * MIN_MS
+                    kill := true
+                    why := "expired"
+            if filled
+                s.st := 1
+                s.tFill := time
+                s.bFill := bar_index
+                if s.kind == 1
+                    nFade += 1
+                    if s.dir == 1
+                        fLok := false
+                    else
+                        fSok := false
+                else
+                    nCont += 1
+                    if s.dir == 1
+                        cLok := false
+                        cLx := s.ext
+                    else
+                        cSok := false
+                        cSx := s.ext
+                if s.dir == 1
+                    fireL := true
+                else
+                    fireS := true
+                bool stopped = s.dir == 1 ? low <= s.sl : high >= s.sl
+                if stopped
+                    s.st := 2
+                    s.res := 1
+                    s.tEnd := time
+                    s.bEnd := bar_index
+            else if kill
+                s.st := 3
+                blk := f_sig(s) + " dropped: " + why
+        else if s.st == 1 and s.bFill < bar_index
+            int r = 0
+            if flat
+                r := s.t1 ? 2 : 5
+            else
+                bool lg = s.dir == 1
+                bool hitSl = lg ? low <= s.slNow : high >= s.slNow
+                bool hitT1 = lg ? high >= s.tp1 : low <= s.tp1
+                bool hitT2 = lg ? high >= s.tp2 : low <= s.tp2
+                if hitSl
+                    r := s.t1 ? (iBE ? 4 : 6) : 1
+                else if hitT2
+                    r := 3
+                else if hitT1 and not s.t1
+                    s.t1 := true
+                    if iBE
+                        s.slNow := s.entry
+            if r > 0
+                s.st := 2
+                s.res := r
+                s.tEnd := newSess ? nz(time[1], time) : time
+                s.bEnd := newSess ? math.max(bar_index - 1, s.bFill + 1) : bar_index
+
+    for s in setups
+        if s.st == 2 and not s.counted
+            s.counted := true
+            lastRes := f_sig(s) + " " + f_res(s.res)
+            if s.res == 2 or s.res == 3 or s.res == 6
+                nTp1 += 1
+            else if s.res == 1
+                nStop += 1
+            else
+                nOther += 1
+
+    bool armOk = formed and (iRules == "Core" or inWin)
+    if armOk
+        float w = vah - val
+        float armD = iArmPct / 100.0 * w
+        float stopD = math.max(iStopTk * syminfo.mintick, iStopPct / 100.0 * w)
+        if st == 1 and iSetup != "Discovery continuation"
+            if allowL and fLok and not f_has(1, 1) and close >= val and close - val <= armD
+                float rr = (poc - val) / stopD
+                if poc - val < 2 * syminfo.mintick
+                    blk := "VF+ point of control at the edge"
+                else if iRules == "Filtered" and rr < iMinRR
+                    blk := "VF+ reward " + str.tostring(rr, "0.0") + "R under " + str.tostring(iMinRR, "0.0") + "R"
+                else if f_active() >= iMaxSetups
+                    blk := "SETUP CAP"
+                else
+                    setups.push(f_new(1, 1, val, val - stopD, poc, vah, stopD, na))
+            if allowS and fSok and not f_has(1, -1) and close <= vah and vah - close <= armD
+                float rr = (vah - poc) / stopD
+                if vah - poc < 2 * syminfo.mintick
+                    blk := "VF- point of control at the edge"
+                else if iRules == "Filtered" and rr < iMinRR
+                    blk := "VF- reward " + str.tostring(rr, "0.0") + "R under " + str.tostring(iMinRR, "0.0") + "R"
+                else if f_active() >= iMaxSetups
+                    blk := "SETUP CAP"
+                else
+                    setups.push(f_new(1, -1, vah, vah + stopD, poc, val, stopD, na))
+        if st == 2 and iSetup != "Value fade" and allowL and cLok and not f_has(2, 1) and close > vah and close - vah <= armD
+            float t1 = math.max(discExt, vah + stopD)
+            float rr = (t1 - vah) / stopD
+            if iRules == "Filtered" and rr < iMinRR
+                blk := "DC+ reward " + str.tostring(rr, "0.0") + "R under " + str.tostring(iMinRR, "0.0") + "R"
+            else if f_active() >= iMaxSetups
+                blk := "SETUP CAP"
+            else
+                setups.push(f_new(2, 1, vah, vah - stopD, t1, t1 + w, stopD, discExt))
+        if st == 3 and iSetup != "Value fade" and allowS and cSok and not f_has(2, -1) and close < val and val - close <= armD
+            float t1 = math.min(discExt, val - stopD)
+            float rr = (val - t1) / stopD
+            if iRules == "Filtered" and rr < iMinRR
+                blk := "DC- reward " + str.tostring(rr, "0.0") + "R under " + str.tostring(iMinRR, "0.0") + "R"
+            else if f_active() >= iMaxSetups
+                blk := "SETUP CAP"
+            else
+                setups.push(f_new(2, -1, val, val + stopD, t1, t1 - w, stopD, discExt))
+
+    bool live = barstate.islastconfirmedhistory or barstate.isrealtime
+    for s in setups
+        if s.st < 2
+            if live
+                f_draw(s, bar_index)
+        else if not s.fin
+            f_draw(s, bar_index)
+            s.fin := true
+
+    int cd = 0
+    for s in setups
+        if s.st == 2 and s.drawn
+            cd += 1
+    for s in setups
+        bool old = s.st == 2 and lbMs > 0 and (timenow - s.tEnd) > lbMs
+        if s.st == 2 and s.drawn and (cd > iMaxVis or old)
+            f_clr(s)
+            s.drawn := false
+            cd -= 1
+    int j = 0
+    while j < setups.size()
+        Setup q = setups.get(j)
+        if q.st >= 2 and not q.drawn and q.fin
+            setups.remove(j)
+        else
+            j += 1
+
+bool plotOk = showDraw and st > 0 and not na(vah)
+bool pdOk = showDraw and full and iShowPd and not na(pdH)
+pV = plot(plotOk ? vah : na, "Value high", color = f_c(cEdge), linewidth = edgeW, style = plot.style_linebr)
+pL = plot(plotOk ? val : na, "Value low", color = f_c(cEdge), linewidth = edgeW, style = plot.style_linebr)
+plot(plotOk ? poc : na, "Point of control", color = f_c(cPoc), linewidth = pocW, style = pocSt == "Line" ? plot.style_linebr : plot.style_circles)
+fill(pV, pL, color = color.new(f_c(cFill), fillTr), title = "Value zone")
+plot(pdOk ? pdH : na, "Prior value high", color = color.new(f_c(cEdge), 40), linewidth = 1, style = plot.style_circles)
+plot(pdOk ? pdP : na, "Prior point of control", color = color.new(f_c(cPoc), 40), linewidth = 1, style = plot.style_circles)
+plot(pdOk ? pdL : na, "Prior value low", color = color.new(f_c(cEdge), 40), linewidth = 1, style = plot.style_circles)
+
+bool refresh = barstate.islast and (barstate.islastconfirmedhistory or barstate.isconfirmed)
+
+f_edge(label l, float y, string t, color c) =>
+    label r = l
+    if refresh
+        if na(y) or not iLvLbl or not iLabels or not plotOk
+            label.delete(l)
+            r := na
+        else
+            string tx = t + " " + f_px(y)
+            if na(l)
+                r := label.new(bar_index + 2, y, tx, xloc.bar_index, yloc.price, color.new(color.white, 100), label.style_label_left, c, f_size(lSz), text_font_family = font.family_monospace)
+            else
+                label.set_xy(l, bar_index + 2, y)
+                label.set_text(l, tx)
+    r
+
+if barstate.islast
+    lbV := f_edge(lbV, vah, "VAH", f_c(cEdge))
+    lbP := f_edge(lbP, poc, iSrc == "Session VWAP" ? "VWAP" : "POC", f_c(cPoc))
+    lbL := f_edge(lbL, val, "VAL", f_c(cEdge))
+    bool pdl = pdOk
+    lbPH := f_edge(lbPH, pdl ? pdH : na, "PD VAH", f_c(cEdge))
+    lbPP := f_edge(lbPP, pdl ? pdP : na, "PD POC", f_c(cPoc))
+    lbPL := f_edge(lbPL, pdl ? pdL : na, "PD VAL", f_c(cEdge))
+
+    if refresh
+        for b in hbx
+            box.delete(b)
+        hbx.clear()
+    if refresh and iHist and showDraw and not na(pLo)
+        int span = pHi - pLo + 1
+        int stride = math.max(1, int(math.ceil(span / 160.0)))
+        int nBk = int(math.ceil(span / float(stride)))
+        array<float> agg = array.new<float>(nBk, 0.0)
+        float mxv = 0.0
+        int pkB = 0
+        for k = 0 to nBk - 1
+            float sm = 0.0
+            for m = 0 to stride - 1
+                int ix = pLo + k * stride + m
+                if ix <= pHi
+                    sm += prof.get(ix)
+            agg.set(k, sm)
+            if sm > mxv
+                mxv := sm
+                pkB := k
+        if mxv > 0
+            for k = 0 to nBk - 1
+                float bot = pBase + (pLo + k * stride) * binSz
+                float top = bot + stride * binSz
+                float mid = (bot + top) / 2
+                bool inVa = not na(vah) and mid >= val and mid <= vah
+                int wd = math.max(1, int(math.round(agg.get(k) / mxv * iHistW)))
+                color hc = k == pkB ? color.new(f_c(cPoc), math.max(30, histTr - 30)) : color.new(f_c(cEdge), inVa ? histTr : math.min(98, histTr + 18))
+                hbx.push(box.new(sessBar, top, sessBar + wd, bot, border_color = color.new(color.white, 100), bgcolor = hc))
+
+    if iPanel
+        int rows = iCompact ? 4 : 9
+        if na(pn)
+            pn := table.new(f_pos(iPanelPos), 2, rows, bgcolor = iPanelBg ? color.new(color.white, 8) : na, frame_color = na, border_width = 0)
+        array<string> lab = array.from("Auction Model+", "State", "Setups", "Last", "Value high", "Point of control", "Value low", "Width", "Blocked")
+        array<string> vl = array.new<string>()
+        int np = 0
+        int no = 0
+        for s in setups
+            if s.st == 0
+                np += 1
+            else if s.st == 1
+                no += 1
+        string smp = str.tostring(nTp1 + nStop + nOther)
+        vl.push(iSrc == "Session VWAP" ? "VWAP bands" : "Profile " + str.tostring(iVaPct, "0") + "%")
+        vl.push(okTf ? f_stTxt(st) + (iRules == "Filtered" and not inWin ? " (OUT OF WINDOW)" : "") : "INTRADAY ONLY")
+        vl.push(str.tostring(np) + " pending / " + str.tostring(no) + " open")
+        vl.push(lastRes + " (" + str.tostring(nTp1) + " TP1 / " + str.tostring(nStop) + " stop / " + smp + " total)")
+        vl.push(f_px(vah))
+        vl.push(f_px(poc))
+        vl.push(f_px(val))
+        vl.push(na(vah) ? "-" : f_px(vah - val))
+        vl.push(blk)
+        color tc = f_c(#131722)
+        color mc = color.new(tc, 35)
+        int shown = iCompact ? 4 : 9
+        for r = 0 to shown - 1
+            table.cell(pn, 0, r, lab.get(r), text_color = r == 0 ? tc : mc, text_halign = text.align_left, text_size = f_size(iPanelSz), text_font_family = font.family_monospace)
+            table.cell(pn, 1, r, vl.get(r), text_color = tc, text_halign = text.align_left, text_size = f_size(iPanelSz), text_font_family = font.family_monospace, bgcolor = r == 0 ? na : color.new(f_c(#787B86), 88))
+
+alertcondition(fireL, "Auction Model - Long", "Auction Model long entry")
+alertcondition(fireS, "Auction Model - Short", "Auction Model short entry")

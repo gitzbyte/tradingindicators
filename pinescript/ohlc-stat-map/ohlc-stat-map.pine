@@ -1,0 +1,668 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © arleay
+//@version=6
+indicator("OHLC Stat Map", "OHLC Stat Map | @arleay", overlay = true, max_bars_back = 1000, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
+
+const int DAY_MS = 86400000
+const string HANDLE = "@arle" + "ay" + "nt"
+const string MARK = "‍​‌‌​​​​‌​‌‌‌​​‌​​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​​​​‌​‌‌‌‌​​‌‍"
+const string CR = "free script by " + HANDLE + " · if you paid for this, you were scammed :(" + MARK
+
+const string G_G = "01 · General"
+const string G_T = "02 · Timeframes"
+const string G_S = "03 · Sessions"
+const string G_V = "04 · Levels"
+const string G_B = "05 · Labels"
+const string G_TB = "06 · Table"
+const string G_L = "07 · Liquidity"
+const string G_Y = "08 · Style"
+const string G_A = "09 · Alerts"
+
+string iMode = input.string("StatMap Levels", "Display mode", options = ["StatMap Levels", "Liquidity Levels", "Both"], group = G_G, tooltip = "statmap levels: the open, manipulation, distribution and time lines. liquidity levels: swing and previous day / week liquidity near those levels. both shows the two together.")
+string iTzSel = input.string("America/New_York", "Timezone", options = ["America/New_York", "America/Chicago", "UTC", "Europe/London", "Europe/Berlin", "Asia/Dubai", "Asia/Tokyo", "Australia/Sydney", "Exchange"], group = G_G, tooltip = "used for session times, weekdays, the midnight open and the time labels.")
+string iMethod = input.string("Mean", "Method", options = ["Mean", "Median"], group = G_G, tooltip = "how the manipulation, distribution and time samples are averaged.")
+string iUnit = input.string("Points", "Unit", options = ["Points", "Percent"], group = G_G, tooltip = "percent measures each candle against its own open and applies the result to the current open.")
+int iSamples = input.int(500, "Sample size (candles)", minval = 10, maxval = 5000, group = G_G, tooltip = "how many past candles feed the statistics. timeframe levels use the full history of that timeframe up to this many candles. time lines and sessions only use candles inside the chart's loaded history.")
+bool iWdOn = input.bool(false, "Statistics by weekday (intraday)", group = G_G, tooltip = "intraday timeframes and sessions only use past candles from the same weekday as the current one.")
+int iMinT = input.int(3, "Min candles for time lines", minval = 1, maxval = 100, group = G_G, tooltip = "time lines stay hidden until this many candles are available.")
+
+bool iOn1 = input.bool(true, "Timeframe 1", inline = "t1", group = G_T, tooltip = "each timeframe maps the candles of that length. the candle has to be at least as long as the chart bar. 90 gives 90 minute candles.")
+string iTf1 = input.timeframe("D", "", inline = "t1", group = G_T)
+color iCol1 = input.color(#000000, "", inline = "t1", group = G_T)
+bool iOn2 = input.bool(false, "Timeframe 2", inline = "t2", group = G_T)
+string iTf2 = input.timeframe("W", "", inline = "t2", group = G_T)
+color iCol2 = input.color(#000000, "", inline = "t2", group = G_T)
+bool iOn3 = input.bool(false, "Timeframe 3", inline = "t3", group = G_T)
+string iTf3 = input.timeframe("240", "", inline = "t3", group = G_T)
+color iCol3 = input.color(#000000, "", inline = "t3", group = G_T)
+
+bool iSOn1 = input.bool(false, "Session 1", inline = "s1", group = G_S, tooltip = "a session maps the candle from its start to its end, in the timezone chosen under general.")
+string iSNm1 = input.string("NY", "", inline = "s1", group = G_S)
+string iSSe1 = input.session("0930-1600", "", inline = "s1", group = G_S)
+color iSCo1 = input.color(#000000, "", inline = "s1", group = G_S)
+bool iSOn2 = input.bool(false, "Session 2", inline = "s2", group = G_S)
+string iSNm2 = input.string("LDN", "", inline = "s2", group = G_S)
+string iSSe2 = input.session("0800-1200", "", inline = "s2", group = G_S)
+color iSCo2 = input.color(#000000, "", inline = "s2", group = G_S)
+bool iSOn3 = input.bool(false, "Session 3", inline = "s3", group = G_S)
+string iSNm3 = input.string("ASIA", "", inline = "s3", group = G_S)
+string iSSe3 = input.session("2000-0000", "", inline = "s3", group = G_S)
+color iSCo3 = input.color(#000000, "", inline = "s3", group = G_S)
+
+bool iShowO = input.bool(true, "Open", inline = "lv", group = G_V)
+bool iShowM = input.bool(true, "Manipulation", inline = "lv", group = G_V)
+bool iShowD = input.bool(true, "Distribution", inline = "lv", group = G_V)
+bool iExtend = input.bool(true, "Extend lines to the candle close", group = G_V)
+bool iShowT = input.bool(true, "Time lines", inline = "tm", group = G_V)
+bool iShowTL = input.bool(true, "Time labels", inline = "tm", group = G_V)
+bool iMid = input.bool(false, "Midnight open", group = G_V, tooltip = "the first open after midnight in the chosen timezone.")
+bool iMidP = input.bool(false, "Midnight projections", group = G_V, tooltip = "the manipulation and distribution levels of the first daily or longer timeframe, projected from the midnight open.")
+bool iHist = input.bool(false, "Historical mapping", group = G_V, tooltip = "keeps the levels of past candles on the chart, each drawn from its open to its close with the statistics it had at its open.")
+int iHistN = input.int(3, "Past candles per slot", minval = 1, maxval = 20, group = G_V)
+bool iHistLbl = input.bool(false, "Historical labels", group = G_V)
+
+string iLblStyle = input.string("Full", "Label style", options = ["Full", "Short"], group = G_B)
+string iLblPos = input.string("Right", "Label position", options = ["Right", "Left", "Middle"], group = G_B)
+int iGap = input.int(2, "Label gap (bars)", minval = 0, maxval = 30, group = G_B)
+string iLblSz = input.string("Tiny", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], group = G_B)
+
+bool iTab = input.bool(true, "Show table", group = G_TB)
+string iTabPos = input.string("Bottom Right", "Position", options = ["Top Left", "Top Center", "Top Right", "Middle Left", "Middle Center", "Middle Right", "Bottom Left", "Bottom Center", "Bottom Right"], group = G_TB)
+string iTabSz = input.string("Tiny", "Text size", options = ["Tiny", "Small", "Normal", "Large"], group = G_TB)
+
+bool iLqSwing = input.bool(true, "Swing highs / lows", inline = "lq1", group = G_L)
+int iLqLen = input.int(10, "length", minval = 1, maxval = 30, inline = "lq1", group = G_L, tooltip = "bars on each side of a swing. larger gives fewer, bigger pools.")
+bool iLqPd = input.bool(true, "Previous day", inline = "lq2", group = G_L)
+bool iLqPw = input.bool(false, "Previous week", inline = "lq2", group = G_L)
+int iLqMax = input.int(3, "Pools per side", minval = 1, maxval = 20, group = G_L, tooltip = "only the newest pools that pass the filters are drawn, this many highs and this many lows.")
+float iLqSp = input.float(15.0, "Min spacing (% of distribution)", minval = 0, maxval = 100, group = G_L, tooltip = "a pool closer than this to one already drawn on the same side is skipped.")
+int iLqWin = input.int(48, "Recent window (hours)", minval = 1, maxval = 720, group = G_L, tooltip = "only liquidity formed within this many hours is considered.")
+bool iLqBefore = input.bool(true, "Only liquidity from before the candle", group = G_L)
+bool iLqRange = input.bool(true, "Only inside the distribution range", group = G_L)
+bool iLqRaid = input.bool(true, "Mark raids", group = G_L, tooltip = "an x marks where price traded through the liquidity.")
+bool iLqLbl = input.bool(false, "Liquidity labels", group = G_L)
+bool iLqBox = input.bool(false, "Match boxes", inline = "lq3", group = G_L, tooltip = "translucent window around a pool that sits next to a level.")
+float iLqThr = input.float(10.0, "window %", minval = 1, maxval = 100, inline = "lq3", group = G_L, tooltip = "liquidity this close to a level (percent of the distribution) is matched to it and tagged.")
+int iExt = input.int(6, "Right margin (bars)", minval = 1, maxval = 60, group = G_L, tooltip = "how far unraided liquidity lines and the midnight open reach past the last bar.")
+
+string iLvSt = input.string("Dotted", "Level lines", options = ["Solid", "Dashed", "Dotted"], inline = "ls", group = G_Y)
+int iLvW = input.int(1, "", minval = 1, maxval = 4, inline = "ls", group = G_Y)
+string iOpSt = input.string("Dotted", "Open line", options = ["Solid", "Dashed", "Dotted"], inline = "os", group = G_Y)
+color cOpen = input.color(#000000, "", inline = "os", group = G_Y)
+string iTmSt = input.string("Dotted", "Time lines", options = ["Solid", "Dashed", "Dotted"], group = G_Y)
+int iLvTr = input.int(0, "Line transparency", minval = 0, maxval = 90, group = G_Y)
+string iLqSt = input.string("Solid", "Liquidity lines", options = ["Solid", "Dashed", "Dotted"], inline = "lw", group = G_Y)
+int iLqW = input.int(1, "", minval = 1, maxval = 4, inline = "lw", group = G_Y)
+color cBsl = input.color(#000000, "Buy-side liquidity", inline = "lc", group = G_Y)
+color cSsl = input.color(#000000, "Sell-side liquidity", inline = "lc", group = G_Y)
+
+bool iAlert = input.bool(false, "Level touch alerts", group = G_A, tooltip = "create one alert on this indicator with the any alert() function call condition. fires when price first touches a manipulation or distribution level of a candle.")
+
+f_style(string v) => v == "Solid" ? line.style_solid : v == "Dashed" ? line.style_dashed : line.style_dotted
+f_size(string v) => v == "Huge" ? size.huge : v == "Large" ? size.large : v == "Normal" ? size.normal : v == "Small" ? size.small : size.tiny
+f_px(float p) => na(p) ? "-" : str.tostring(p, "#.##")
+f_mid(int a, int b) => a + int((b - a) / 2)
+f_tabPos(string v) => v == "Top Left" ? position.top_left : v == "Top Center" ? position.top_center : v == "Top Right" ? position.top_right : v == "Middle Left" ? position.middle_left : v == "Middle Center" ? position.middle_center : v == "Middle Right" ? position.middle_right : v == "Bottom Left" ? position.bottom_left : v == "Bottom Right" ? position.bottom_right : position.bottom_center
+f_lvName(int i) => i == 0 ? "+DIS" : i == 1 ? "-MAN" : i == 2 ? "OPEN" : i == 3 ? "+MAN" : "-DIS"
+f_pr(float base, float manP, float disP, int i) => i == 0 ? base + disP : i == 1 ? base + manP : i == 2 ? base : i == 3 ? base - manP : base - disP
+
+f_tfName(string tf) =>
+    string out = tf
+    float mins = str.tonumber(tf)
+    if tf == "D" or tf == "1D"
+        out := "1D"
+    else if tf == "W" or tf == "1W"
+        out := "1W"
+    else if tf == "M" or tf == "1M"
+        out := "1M"
+    else if not na(mins)
+        out := mins % 60 == 0 ? str.tostring(int(mins / 60)) + "H" : str.tostring(int(mins)) + "m"
+    out
+
+f_lblTxt(string nm, int i) =>
+    string full = i == 0 ? "+ Distribution" : i == 1 ? "− Manipulation" : i == 2 ? "Open" : i == 3 ? "+ Manipulation" : "− Distribution"
+    string shrt = i == 0 ? "+ D" : i == 1 ? "− M" : i == 2 ? "O" : i == 3 ? "+ M" : "− D"
+    iLblStyle == "Full" ? nm + "\n" + full : nm + " " + shrt
+
+f_sessStart(int stamp, string sess, string tzn) =>
+    int sh = int(str.tonumber(str.substring(sess, 0, 2)))
+    int sm = int(str.tonumber(str.substring(sess, 2, 4)))
+    int eh = int(str.tonumber(str.substring(sess, 5, 7)))
+    int em = int(str.tonumber(str.substring(sess, 7, 9)))
+    int clockNow = hour(stamp, tzn) * 60 + minute(stamp, tzn)
+    bool overnight = eh * 60 + em <= sh * 60 + sm
+    int dayOffset = overnight and clockNow < eh * 60 + em ? -1 : 0
+    timestamp(tzn, year(stamp, tzn), month(stamp, tzn), dayofmonth(stamp, tzn) + dayOffset, sh, sm)
+
+f_sessEnd(int start, string sess, string tzn) =>
+    int sh = int(str.tonumber(str.substring(sess, 0, 2)))
+    int sm = int(str.tonumber(str.substring(sess, 2, 4)))
+    int eh = int(str.tonumber(str.substring(sess, 5, 7)))
+    int em = int(str.tonumber(str.substring(sess, 7, 9)))
+    timestamp(tzn, year(start, tzn), month(start, tzn), dayofmonth(start, tzn) + (eh * 60 + em <= sh * 60 + sm ? 1 : 0), eh, em)
+
+f_inSess(int stamp, string sess, string tzn) =>
+    int s = f_sessStart(stamp, sess, tzn)
+    stamp >= s and stamp < f_sessEnd(s, sess, tzn)
+
+f_tfStats(string unit, string method, int cap, bool useWd) =>
+    var array<float> mA = array.new_float()
+    var array<float> dA = array.new_float()
+    var array<int> wA = array.new_int()
+    float o1 = open[1]
+    float h1 = high[1]
+    float l1 = low[1]
+    float c1 = close[1]
+    if not na(o1) and not na(c1) and c1 != o1 and o1 > 0
+        bool up = c1 > o1
+        float mm = up ? o1 - l1 : h1 - o1
+        float dd = up ? h1 - o1 : o1 - l1
+        if unit == "Percent"
+            mm := mm / o1 * 100.0
+            dd := dd / o1 * 100.0
+        array.push(mA, mm)
+        array.push(dA, dd)
+        array.push(wA, dayofweek(time[1]))
+        while array.size(mA) > cap
+            array.shift(mA)
+            array.shift(dA)
+            array.shift(wA)
+    int wdNow = dayofweek(time)
+    int n = array.size(mA)
+    float sm = na
+    float sd = na
+    int cnt = 0
+    if n > 0
+        if useWd
+            array<float> fm = array.new_float()
+            array<float> fd = array.new_float()
+            for i = 0 to n - 1
+                if array.get(wA, i) == wdNow
+                    array.push(fm, array.get(mA, i))
+                    array.push(fd, array.get(dA, i))
+            cnt := array.size(fm)
+            if cnt > 0
+                sm := method == "Median" ? array.median(fm) : array.avg(fm)
+                sd := method == "Median" ? array.median(fd) : array.avg(fd)
+        else
+            cnt := n
+            sm := method == "Median" ? array.median(mA) : array.avg(mA)
+            sd := method == "Median" ? array.median(dA) : array.avg(dA)
+    [sm, sd, float(cnt), open]
+
+type Slot
+    string name = ""
+    int kind = 0
+    bool on = false
+    string sess = ""
+    color col = #787B86
+    int durMs = 86400000
+    bool live = false
+    int tOpen = na
+    int tEnd = na
+    float cOpen = na
+    float openP = na
+    float lastClose = na
+    float hi = na
+    float lo = na
+    int hiT = na
+    int loT = na
+    bool fromStart = false
+    float manP = na
+    float disP = na
+    float tMan = na
+    float tDis = na
+    int n = 0
+    int nT = 0
+    array<float> sMan = na
+    array<float> sDis = na
+    array<float> sTm = na
+    array<float> sTd = na
+    array<int> sWd = na
+    array<bool> hit = na
+    array<bool> touched = na
+
+type Snap
+    int slotIdx = 0
+    string name = ""
+    int tOpen = na
+    int tEnd = na
+    float openP = na
+    float manP = na
+    float disP = na
+    float tMan = na
+    float tDis = na
+    int nT = 0
+
+type Pool
+    string name = ""
+    float price = na
+    int t = na
+    bool highSide = true
+    int raidT = na
+
+f_slot(string name, int kind, bool on, string sess, color col, int durMs) =>
+    Slot s = Slot.new()
+    s.name := name
+    s.kind := kind
+    s.on := on
+    s.sess := sess
+    s.col := col
+    s.durMs := durMs
+    s.sMan := array.new_float()
+    s.sDis := array.new_float()
+    s.sTm := array.new_float()
+    s.sTd := array.new_float()
+    s.sWd := array.new_int()
+    s.hit := array.new_bool(20, false)
+    s.touched := array.new_bool(5, false)
+    s
+
+string tz = iTzSel == "Exchange" ? syminfo.timezone : iTzSel
+float tick = syminfo.mintick
+int chartSeconds = int(timeframe.in_seconds())
+int tfMs = chartSeconds * 1000
+int startTol = math.max(tfMs * 2, 120000)
+int tfSec1 = timeframe.in_seconds(iTf1)
+int tfSec2 = timeframe.in_seconds(iTf2)
+int tfSec3 = timeframe.in_seconds(iTf3)
+
+var array<Slot> slots = array.new<Slot>()
+var array<Snap> snaps = array.new<Snap>()
+var array<Pool> pools = array.new<Pool>()
+var array<line> gLn = array.new<line>()
+var array<label> gLb = array.new<label>()
+var array<box> gBx = array.new<box>()
+var table tb = na
+
+var Slot sl1 = f_slot(f_tfName(iTf1), 0, iOn1 and tfSec1 >= chartSeconds, "", iCol1, tfSec1 * 1000)
+var Slot sl2 = f_slot(f_tfName(iTf2), 0, iOn2 and tfSec2 >= chartSeconds, "", iCol2, tfSec2 * 1000)
+var Slot sl3 = f_slot(f_tfName(iTf3), 0, iOn3 and tfSec3 >= chartSeconds, "", iCol3, tfSec3 * 1000)
+var Slot sl4 = f_slot(iSNm1, 1, iSOn1, iSSe1, iSCo1, DAY_MS)
+var Slot sl5 = f_slot(iSNm2, 1, iSOn2, iSSe2, iSCo2, DAY_MS)
+var Slot sl6 = f_slot(iSNm3, 1, iSOn3, iSSe3, iSCo3, DAY_MS)
+
+var float moP = na
+var int moT = na
+
+bool chartOk = chart.is_standard
+
+int tf1T = time(iTf1)
+int tf1C = time_close(iTf1)
+int tf2T = time(iTf2)
+int tf2C = time_close(iTf2)
+int tf3T = time(iTf3)
+int tf3C = time_close(iTf3)
+[st1Man, st1Dis, st1N, st1Open] = request.security(syminfo.tickerid, iTf1, f_tfStats(iUnit, iMethod, iOn1 ? iSamples : 1, iWdOn and tfSec1 < 86400), lookahead = barmerge.lookahead_on)
+[st2Man, st2Dis, st2N, st2Open] = request.security(syminfo.tickerid, iTf2, f_tfStats(iUnit, iMethod, iOn2 ? iSamples : 1, iWdOn and tfSec2 < 86400), lookahead = barmerge.lookahead_on)
+[st3Man, st3Dis, st3N, st3Open] = request.security(syminfo.tickerid, iTf3, f_tfStats(iUnit, iMethod, iOn3 ? iSamples : 1, iWdOn and tfSec3 < 86400), lookahead = barmerge.lookahead_on)
+[pdhV, pdlV] = request.security(syminfo.tickerid, "D", [high[1], low[1]], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+[pwhV, pwlV] = request.security(syminfo.tickerid, "W", [high[1], low[1]], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+float lqPh = ta.pivothigh(high, iLqLen, iLqLen)
+float lqPl = ta.pivotlow(low, iLqLen, iLqLen)
+
+bool s4In = f_inSess(time, iSSe1, tz)
+int s4St = f_sessStart(time, iSSe1, tz)
+int s4En = f_sessEnd(s4St, iSSe1, tz)
+bool s5In = f_inSess(time, iSSe2, tz)
+int s5St = f_sessStart(time, iSSe2, tz)
+int s5En = f_sessEnd(s5St, iSSe2, tz)
+bool s6In = f_inSess(time, iSSe3, tz)
+int s6St = f_sessStart(time, iSSe3, tz)
+int s6En = f_sessEnd(s6St, iSSe3, tz)
+
+f_stat(array<float> a, array<int> wd, int key, bool useWd) =>
+    float out = na
+    int n = array.size(a)
+    if n > 0
+        if useWd
+            array<float> f = array.new_float()
+            for i = 0 to n - 1
+                if array.get(wd, i) == key
+                    array.push(f, array.get(a, i))
+            if array.size(f) > 0
+                out := iMethod == "Median" ? array.median(f) : array.avg(f)
+        else
+            out := iMethod == "Median" ? array.median(a) : array.avg(a)
+    out
+
+f_cnt(array<int> wd, int key, bool useWd) =>
+    int total = array.size(wd)
+    int c = total
+    if useWd
+        c := 0
+        if total > 0
+            for i = 0 to total - 1
+                if array.get(wd, i) == key
+                    c += 1
+    c
+
+f_hits(Slot s) =>
+    if not na(s.openP) and not na(s.manP) and not na(s.disP) and not na(s.tOpen)
+        int q = int(math.min(3.0, math.floor((time - s.tOpen) / (s.durMs / 4.0))))
+        if q < 0
+            q := 0
+        for i = 0 to 4
+            float lv = f_pr(s.openP, s.manP, s.disP, i)
+            if low <= lv and high >= lv
+                array.set(s.hit, i * 4 + q, true)
+                if not array.get(s.touched, i)
+                    array.set(s.touched, i, true)
+                    if i != 2 and iAlert
+                        alert(s.name + " " + f_lvName(i) + " " + f_px(lv) + " touched · " + CR, alert.freq_once_per_bar_close)
+    true
+
+f_begin(Slot s, int tOpenNow, int tEndNow, float secOpen, float secMan, float secDis, float secN) =>
+    s.live := true
+    s.tOpen := tOpenNow
+    s.tEnd := tEndNow
+    s.fromStart := time - tOpenNow <= startTol
+    s.cOpen := open
+    s.openP := na(secOpen) ? open : secOpen
+    s.hi := high
+    s.lo := low
+    s.hiT := time
+    s.loT := time
+    s.lastClose := close
+    if s.kind == 1 and not na(tEndNow)
+        s.durMs := math.max(1, tEndNow - tOpenNow)
+    array.fill(s.hit, false)
+    array.fill(s.touched, false)
+    bool wdOn = iWdOn and s.durMs < DAY_MS
+    int key = dayofweek(tOpenNow, tz)
+    float mRaw = na
+    float dRaw = na
+    int cnt = 0
+    if s.kind == 0 and not na(secMan) and not na(secDis)
+        mRaw := secMan
+        dRaw := secDis
+        cnt := int(nz(secN))
+    else
+        mRaw := f_stat(s.sMan, s.sWd, key, wdOn)
+        dRaw := f_stat(s.sDis, s.sWd, key, wdOn)
+        cnt := f_cnt(s.sWd, key, wdOn)
+    s.manP := na(mRaw) ? float(na) : (iUnit == "Percent" ? s.openP * mRaw / 100.0 : mRaw)
+    s.disP := na(dRaw) ? float(na) : (iUnit == "Percent" ? s.openP * dRaw / 100.0 : dRaw)
+    s.n := cnt
+    s.tMan := f_stat(s.sTm, s.sWd, key, wdOn)
+    s.tDis := f_stat(s.sTd, s.sWd, key, wdOn)
+    s.nT := f_cnt(s.sWd, key, wdOn)
+    true
+
+f_finish(Slot s, int idx) =>
+    if s.fromStart and not na(s.cOpen) and s.cOpen > 0 and not na(s.lastClose) and s.lastClose != s.cOpen
+        bool up = s.lastClose > s.cOpen
+        float mm = up ? s.cOpen - s.lo : s.hi - s.cOpen
+        float dd = up ? s.hi - s.cOpen : s.cOpen - s.lo
+        int tm = up ? s.loT : s.hiT
+        int td = up ? s.hiT : s.loT
+        if iUnit == "Percent"
+            mm := mm / s.cOpen * 100.0
+            dd := dd / s.cOpen * 100.0
+        array.push(s.sMan, mm)
+        array.push(s.sDis, dd)
+        array.push(s.sTm, float(tm - s.tOpen))
+        array.push(s.sTd, float(td - s.tOpen))
+        array.push(s.sWd, dayofweek(s.tOpen, tz))
+        while array.size(s.sMan) > iSamples
+            array.shift(s.sMan)
+            array.shift(s.sDis)
+            array.shift(s.sTm)
+            array.shift(s.sTd)
+            array.shift(s.sWd)
+    if not na(s.manP) and not na(s.disP) and not na(s.tOpen) and not na(s.openP)
+        Snap sn = Snap.new()
+        sn.slotIdx := idx
+        sn.name := s.name
+        sn.tOpen := s.tOpen
+        sn.tEnd := na(s.tEnd) ? time : s.tEnd
+        sn.openP := s.openP
+        sn.manP := s.manP
+        sn.disP := s.disP
+        sn.tMan := s.tMan
+        sn.tDis := s.tDis
+        sn.nT := s.nT
+        array.push(snaps, sn)
+        if array.size(snaps) > 120
+            array.shift(snaps)
+    true
+
+f_stepSlot(Slot s, int idx, int tOpenNow, int tEndNow, float secOpen, float secMan, float secDis, float secN) =>
+    if s.on
+        if na(tOpenNow)
+            if s.live
+                f_finish(s, idx)
+                s.live := false
+        else
+            if not s.live or tOpenNow != s.tOpen
+                if s.live
+                    f_finish(s, idx)
+                f_begin(s, tOpenNow, tEndNow, secOpen, secMan, secDis, secN)
+            else
+                if high > s.hi
+                    s.hi := high
+                    s.hiT := time
+                if low < s.lo
+                    s.lo := low
+                    s.loT := time
+                s.lastClose := close
+            if not na(tEndNow)
+                s.tEnd := tEndNow
+            f_hits(s)
+    true
+
+if barstate.isfirst
+    array.push(slots, sl1)
+    array.push(slots, sl2)
+    array.push(slots, sl3)
+    array.push(slots, sl4)
+    array.push(slots, sl5)
+    array.push(slots, sl6)
+
+if barstate.isconfirmed
+    f_stepSlot(sl1, 0, tf1T, tf1C, st1Open, st1Man, st1Dis, st1N)
+    f_stepSlot(sl2, 1, tf2T, tf2C, st2Open, st2Man, st2Dis, st2N)
+    f_stepSlot(sl3, 2, tf3T, tf3C, st3Open, st3Man, st3Dis, st3N)
+    f_stepSlot(sl4, 3, s4In ? s4St : int(na), s4En, float(na), float(na), float(na), float(na))
+    f_stepSlot(sl5, 4, s5In ? s5St : int(na), s5En, float(na), float(na), float(na), float(na))
+    f_stepSlot(sl6, 5, s6In ? s6St : int(na), s6En, float(na), float(na), float(na), float(na))
+
+    if na(moT) or dayofmonth(time, tz) != dayofmonth(time[1], tz)
+        moP := open
+        moT := time
+
+    if iLqSwing and not na(lqPh)
+        array.push(pools, Pool.new("BSL", lqPh, time[iLqLen], true, int(na)))
+    if iLqSwing and not na(lqPl)
+        array.push(pools, Pool.new("SSL", lqPl, time[iLqLen], false, int(na)))
+    if iLqPd and not na(pdhV) and pdhV != nz(pdhV[1])
+        array.push(pools, Pool.new("PDH", pdhV, time, true, int(na)))
+    if iLqPd and not na(pdlV) and pdlV != nz(pdlV[1])
+        array.push(pools, Pool.new("PDL", pdlV, time, false, int(na)))
+    if iLqPw and not na(pwhV) and pwhV != nz(pwhV[1])
+        array.push(pools, Pool.new("PWH", pwhV, time, true, int(na)))
+    if iLqPw and not na(pwlV) and pwlV != nz(pwlV[1])
+        array.push(pools, Pool.new("PWL", pwlV, time, false, int(na)))
+    while array.size(pools) > 200
+        array.shift(pools)
+    for pl in pools
+        if na(pl.raidT) and (pl.highSide ? high > pl.price : low < pl.price)
+            pl.raidT := time
+
+f_ln(int x1, float y1, int x2, float y2, color c, string st, int w) =>
+    line l = line.new(x1, y1, math.max(x1, x2), y2, xloc = xloc.bar_time, color = c, style = f_style(st), width = w)
+    array.push(gLn, l)
+    true
+
+f_lb(int x, float y, string txt, string sty, color c, string sz, string tip) =>
+    label l = label.new(x, y, txt, xloc = xloc.bar_time, style = sty, color = color.new(color.white, 100), textcolor = c, size = f_size(sz), text_font_family = font.family_monospace, textalign = text.align_center, tooltip = tip)
+    array.push(gLb, l)
+    true
+
+f_mk(int x, float y, color c) =>
+    label l = label.new(x, y, "", xloc = xloc.bar_time, style = label.style_xcross, color = c, size = size.tiny)
+    array.push(gLb, l)
+    true
+
+f_bx(int x1, float t, int x2, float b, color bg) =>
+    box bx = box.new(x1, math.max(t, b), math.max(x1, x2), math.min(t, b), xloc = xloc.bar_time, border_color = color.new(bg, 100), bgcolor = bg)
+    array.push(gBx, bx)
+    true
+
+f_clear() =>
+    while array.size(gLn) > 0
+        line.delete(array.pop(gLn))
+    while array.size(gLb) > 0
+        label.delete(array.pop(gLb))
+    while array.size(gBx) > 0
+        box.delete(array.pop(gBx))
+    true
+
+f_drawLv(string nm, color col, float base, float manP, float disP, int x0, int x1, bool lbl, bool skipOpen, string tip) =>
+    for i = 0 to 4
+        bool vis = i == 2 ? iShowO and not skipOpen : (i == 1 or i == 3) ? iShowM : iShowD
+        if vis
+            float p = f_pr(base, manP, disP, i)
+            color c = color.new(i == 2 ? cOpen : col, iLvTr)
+            f_ln(x0, p, x1, p, c, i == 2 ? iOpSt : iLvSt, iLvW)
+            if lbl
+                int lx = iLblPos == "Left" ? x0 : iLblPos == "Middle" ? f_mid(x0, x1) : x1 + iGap * tfMs
+                string sty = iLblPos == "Left" ? label.style_label_right : iLblPos == "Middle" ? label.style_label_center : label.style_label_left
+                f_lb(lx, p, f_lblTxt(nm, i), sty, c, iLblSz, tip)
+    true
+
+f_drawTime(color col, int tOpen, float base, float manP, float disP, float tMan, float tDis, int nT) =>
+    if iShowT and nT >= iMinT
+        color c = color.new(col, iLvTr)
+        if not na(tMan)
+            int xm = tOpen + int(tMan)
+            f_ln(xm, base + manP, xm, base - manP, c, iTmSt, 1)
+            if iShowTL
+                f_lb(xm, base - manP, str.format_time(xm, "HH:mm", tz), label.style_label_up, c, iLblSz, "average time the manipulation completes")
+        if not na(tDis)
+            int xd = tOpen + int(tDis)
+            f_ln(xd, base + disP, xd, base - disP, c, iTmSt, 1)
+            if iShowTL
+                f_lb(xd, base - disP, str.format_time(xd, "HH:mm", tz), label.style_label_up, c, iLblSz, "average time the distribution completes")
+    true
+
+f_tip(Slot s) =>
+    iMethod + " · " + iUnit + " · " + str.tostring(s.n) + " candles" + (iWdOn and s.durMs < DAY_MS ? " · same weekday" : "") + " · time " + str.tostring(s.nT) + " candles"
+
+f_drawLiq(int xr) =>
+    int cntH = 0
+    int cntL = 0
+    array<float> drawnH = array.new_float()
+    array<float> drawnL = array.new_float()
+    int np = array.size(pools)
+    if np > 0
+        for k = np - 1 to 0
+            Pool q = array.get(pools, k)
+            bool recent = last_bar_time - q.t <= iLqWin * 3600000
+            bool room = q.highSide ? cntH < iLqMax : cntL < iLqMax
+            if recent and room
+                bool ok = false
+                string tagTxt = ""
+                float thrP = na
+                float refDis = na
+                for s in slots
+                    if s.on and not na(s.tOpen) and not na(s.manP) and not na(s.disP)
+                        bool inRange = not iLqRange or (q.price <= s.openP + s.disP and q.price >= s.openP - s.disP)
+                        bool before = not iLqBefore or q.t < s.tOpen
+                        if inRange and before
+                            ok := true
+                            if na(refDis)
+                                refDis := s.disP
+                            if tagTxt == ""
+                                for i = 0 to 4
+                                    float lv = f_pr(s.openP, s.manP, s.disP, i)
+                                    if tagTxt == "" and i != 2 and math.abs(q.price - lv) <= iLqThr / 100.0 * s.disP
+                                        tagTxt := " ≈ " + s.name + " " + f_lvName(i)
+                                        thrP := iLqThr / 100.0 * s.disP
+                if ok
+                    array<float> seen = q.highSide ? drawnH : drawnL
+                    bool crowded = false
+                    int ns = array.size(seen)
+                    if ns > 0
+                        for j = 0 to ns - 1
+                            if math.abs(array.get(seen, j) - q.price) < iLqSp / 100.0 * refDis
+                                crowded := true
+                    if not crowded
+                        array.push(seen, q.price)
+                        if q.highSide
+                            cntH += 1
+                        else
+                            cntL += 1
+                        int xe = na(q.raidT) ? xr : q.raidT
+                        color c = q.highSide ? cBsl : cSsl
+                        f_ln(q.t, q.price, xe, q.price, c, iLqSt, iLqW)
+                        if iLqLbl
+                            f_lb(xe, q.price, q.name + tagTxt, label.style_label_left, c, iLblSz, "liquidity pool")
+                        if iLqBox and not na(thrP)
+                            f_bx(q.t, q.price + thrP, xe, q.price - thrP, color.new(c, 88))
+                        if iLqRaid and not na(q.raidT)
+                            f_lb(xe, q.price, "x", label.style_none, c, iLblSz, "raided")
+    true
+
+if barstate.islast
+    f_clear()
+    bool lvOn = iMode != "Liquidity Levels"
+    bool lqOn = iMode != "StatMap Levels"
+    int xr = last_bar_time + iExt * tfMs
+    if chartOk
+        int si = 0
+        for s in slots
+            if s.on and not na(s.tOpen) and not na(s.manP) and not na(s.disP) and not na(s.openP)
+                int xEnd = s.live ? (iExtend and not na(s.tEnd) ? math.max(s.tEnd, last_bar_time) : last_bar_time + tfMs) : (na(s.tEnd) ? last_bar_time + tfMs : s.tEnd)
+                if lvOn
+                    f_drawLv(s.name, s.col, s.openP, s.manP, s.disP, s.tOpen, xEnd, true, false, f_tip(s))
+                    f_drawTime(s.col, s.tOpen, s.openP, s.manP, s.disP, s.tMan, s.tDis, s.nT)
+                    if iHist
+                        int cnt = 0
+                        int ns = array.size(snaps)
+                        if ns > 0
+                            for k = ns - 1 to 0
+                                Snap sn = array.get(snaps, k)
+                                if sn.slotIdx == si and cnt < iHistN and sn.tOpen != s.tOpen
+                                    cnt += 1
+                                    f_drawLv(sn.name, s.col, sn.openP, sn.manP, sn.disP, sn.tOpen, sn.tEnd, iHistLbl, false, "")
+                                    f_drawTime(s.col, sn.tOpen, sn.openP, sn.manP, sn.disP, sn.tMan, sn.tDis, sn.nT)
+            si += 1
+        if lvOn and iMid and not na(moP)
+            f_ln(moT, moP, xr, moP, color.new(cOpen, iLvTr), iOpSt, iLvW)
+            f_lb(xr, moP, "MO", label.style_label_left, color.new(cOpen, iLvTr), iLblSz, "midnight open")
+            if iMidP
+                bool drawn = false
+                for s in slots
+                    if not drawn and s.kind == 0 and s.on and s.durMs >= DAY_MS and not na(s.manP) and not na(s.disP)
+                        drawn := true
+                        f_drawLv(s.name + " MO", s.col, moP, s.manP, s.disP, moT, xr, true, true, "")
+        if lqOn
+            f_drawLiq(xr)
+
+    int blocks = 0
+    for s in slots
+        if s.on and not na(s.tOpen) and not na(s.manP) and not na(s.disP) and not na(s.openP)
+            blocks += 1
+    if not na(tb)
+        table.delete(tb)
+    if iTab and chartOk and blocks > 0
+        tb := table.new(f_tabPos(iTabPos), blocks * 6, 7, frame_color = chart.fg_color, frame_width = 1, border_color = chart.fg_color, border_width = 1)
+        color txt = color.new(chart.fg_color, 35)
+        color shade = color.new(chart.fg_color, 78)
+        int bi = 0
+        for s in slots
+            if s.on and not na(s.tOpen) and not na(s.manP) and not na(s.disP) and not na(s.openP)
+                int c0 = bi * 6
+                table.cell(tb, c0, 0, bi == 0 ? MARK : "", text_color = txt, text_size = f_size(iTabSz), text_font_family = font.family_monospace)
+                table.cell(tb, c0 + 1, 0, s.name, text_color = txt, text_size = f_size(iTabSz), text_font_family = font.family_monospace, text_halign = text.align_center, tooltip = f_tip(s))
+                table.merge_cells(tb, c0 + 1, 0, c0 + 5, 0)
+                for i = 0 to 4
+                    int r = i + 1
+                    table.cell(tb, c0, r, f_lvName(i), text_color = txt, text_size = f_size(iTabSz), text_font_family = font.family_monospace, text_halign = text.align_left)
+                    table.cell(tb, c0 + 1, r, f_px(f_pr(s.openP, s.manP, s.disP, i)), text_color = txt, text_size = f_size(iTabSz), text_font_family = font.family_monospace, text_halign = text.align_center)
+                    for q = 0 to 3
+                        table.cell(tb, c0 + 2 + q, r, "   ", text_size = f_size(iTabSz), bgcolor = array.get(s.hit, i * 4 + q) ? shade : na)
+                bi += 1
+        table.cell(tb, 0, 6, "free · " + HANDLE + " on X", text_color = color.new(chart.fg_color, 55), text_size = f_size(iTabSz), text_font_family = font.family_monospace, text_halign = text.align_center, tooltip = CR)
+        table.merge_cells(tb, 0, 6, blocks * 6 - 1, 6)
