@@ -33,3 +33,4 @@ on its own.
 | [crt-turtle-soup](crt-turtle-soup) | CRT Turtle Soup+ | z1.0 |
 | [patty-swing-plus](patty-swing-plus) | PattySwing+ | z1.0 |
 | [orb-ultimate](orb-ultimate) | ORB Ultimate+ | z1.0 |
+| [salman-nm-plus](salman-nm-plus) | SalmanNM+ | z1.0 |
