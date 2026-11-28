@@ -29,3 +29,4 @@ on its own.
 | [dol-map-plus](dol-map-plus) | DOL Map+ | z1.0 |
 | [amd-range](amd-range) | AMD Range Model+ | z1.0 |
 | [tracked-po3](tracked-po3) | Tracked PO3 | z1.0 |
+| [quarter-sequence-stacks-plus](quarter-sequence-stacks-plus) | Quarter Sequence Stacks+ | z1.0 |
