@@ -10,6 +10,7 @@ on its own.
   earlier versions are never edited.
 - The header comment of each file credits the original author, records the
   changelog and lists every place where the port differs from the Pine version.
+- [CHANGELOG.md](CHANGELOG.md) lists what changed in every version of every study.
 
 | Folder | Study | Latest |
 |---|---|---|
