@@ -36,3 +36,4 @@ on its own.
 | [salman-nm-plus](salman-nm-plus) | SalmanNM+ | z1.0 |
 | [pj-trades-model](pj-trades-model) | PJ Trades Model | z1.0 |
 | [htf-power-of-three](htf-power-of-three) | HTF Power of Three | z1.0 |
+| [obx](obx) | OBX | z1.0 |
