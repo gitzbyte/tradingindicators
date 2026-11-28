@@ -49,3 +49,4 @@ on its own.
 | [eqhl](eqhl) | EQHL+ | z1.0 |
 | [developed-volume-profile-plus](developed-volume-profile-plus) | Developed Volume Profile Plus | z1.0 |
 | [ssmt](ssmt) | SSMT+ | z1.0 |
+| [hidden-ob](hidden-ob) | Hidden OB+ | z1.0 |
