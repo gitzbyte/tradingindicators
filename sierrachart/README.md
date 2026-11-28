@@ -20,3 +20,4 @@ on its own.
 | [2022-model-pro](2022-model-pro) | 2022 Model Pro+ | z1.0 |
 | [ohlc-stat-map](ohlc-stat-map) | OHLC Stat Map | z1.0 |
 | [po3-plus](po3-plus) | PO3+ | z1.0 |
+| [forever-model-plus](forever-model-plus) | Forever Model+ | z1.0 |
