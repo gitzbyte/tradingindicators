@@ -47,3 +47,4 @@ on its own.
 | [lrlr-plus](lrlr-plus) | LRLR+ | z1.0 |
 | [ict-unicorn-model](ict-unicorn-model) | ICT Unicorn Model+ | z1.0 |
 | [eqhl](eqhl) | EQHL+ | z1.0 |
+| [developed-volume-profile-plus](developed-volume-profile-plus) | Developed Volume Profile Plus | z1.0 |
