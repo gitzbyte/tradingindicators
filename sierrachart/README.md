@@ -21,3 +21,4 @@ on its own.
 | [ohlc-stat-map](ohlc-stat-map) | OHLC Stat Map | z1.0 |
 | [po3-plus](po3-plus) | PO3+ | z1.0 |
 | [forever-model-plus](forever-model-plus) | Forever Model+ | z1.0 |
+| [yellow-box-range](yellow-box-range) | Yellow Box Range | z1.0 |
