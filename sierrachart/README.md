@@ -17,3 +17,4 @@ on its own.
 | [ict-setup-builder](ict-setup-builder) | ICT Setup Builder | z1.0 |
 | [nasdaqale-model-plus](nasdaqale-model-plus) | NasdaqAle Model+ | z1.0 |
 | [delivered-ifvg-plus](delivered-ifvg-plus) | Delivered iFVG+ | z1.0 |
+| [2022-model-pro](2022-model-pro) | 2022 Model Pro+ | z1.0 |
