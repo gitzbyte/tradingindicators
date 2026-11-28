@@ -31,3 +31,4 @@ on its own.
 | [tracked-po3](tracked-po3) | Tracked PO3 | z1.0 |
 | [quarter-sequence-stacks-plus](quarter-sequence-stacks-plus) | Quarter Sequence Stacks+ | z1.0 |
 | [crt-turtle-soup](crt-turtle-soup) | CRT Turtle Soup+ | z1.0 |
+| [patty-swing-plus](patty-swing-plus) | PattySwing+ | z1.0 |
