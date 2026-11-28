@@ -14,3 +14,4 @@ on its own.
 | Folder | Study | Latest |
 |---|---|---|
 | [lit-framework](lit-framework) | LIT Framework | z1.0 |
+| [ict-setup-builder](ict-setup-builder) | ICT Setup Builder | z1.0 |
