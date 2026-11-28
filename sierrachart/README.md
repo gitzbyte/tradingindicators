@@ -33,7 +33,7 @@ on its own.
 | [crt-turtle-soup](crt-turtle-soup) | CRT Turtle Soup+ | z1.1 |
 | [patty-swing-plus](patty-swing-plus) | PattySwing+ | z1.1 |
 | [orb-ultimate](orb-ultimate) | ORB Ultimate+ | z1.1 |
-| [salman-nm-plus](salman-nm-plus) | SalmanNM+ | z1.0 |
+| [salman-nm-plus](salman-nm-plus) | SalmanNM+ | z1.1 |
 | [pj-trades-model](pj-trades-model) | PJ Trades Model | z1.1 |
 | [htf-power-of-three](htf-power-of-three) | HTF Power of Three | z1.1 |
 | [obx](obx) | OBX | z1.1 |
