@@ -27,3 +27,4 @@ on its own.
 | [auction-balance-model-plus](auction-balance-model-plus) | Auction Balance Model+ | z1.0 |
 | [sdrange-plus](sdrange-plus) | SDRange+ | z1.0 |
 | [dol-map-plus](dol-map-plus) | DOL Map+ | z1.0 |
+| [amd-range](amd-range) | AMD Range Model+ | z1.0 |
