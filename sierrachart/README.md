@@ -43,3 +43,4 @@ on its own.
 | [fvgc-signals](fvgc-signals) | FVGC Signals R+ | z1.1 |
 | [vshapes-plus](vshapes-plus) | VShapeS+ | z1.0 |
 | [iv-walls-plus](iv-walls-plus) | IV Walls+ | z1.0 |
+| [cvd-divergence-plus](cvd-divergence-plus) | CVD Divergence+ | z1.0 |
