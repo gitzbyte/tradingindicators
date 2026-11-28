@@ -15,7 +15,7 @@ on its own.
 |---|---|---|
 | [lit-framework](lit-framework) | LIT Framework | z1.1 |
 | [ict-setup-builder](ict-setup-builder) | ICT Setup Builder | z1.1 |
-| [nasdaqale-model-plus](nasdaqale-model-plus) | NasdaqAle Model+ | z1.0 |
+| [nasdaqale-model-plus](nasdaqale-model-plus) | NasdaqAle Model+ | z1.1 |
 | [delivered-ifvg-plus](delivered-ifvg-plus) | Delivered iFVG+ | z1.1 |
 | [2022-model-pro](2022-model-pro) | 2022 Model Pro+ | z1.1 |
 | [ohlc-stat-map](ohlc-stat-map) | OHLC Stat Map | z1.0 |
