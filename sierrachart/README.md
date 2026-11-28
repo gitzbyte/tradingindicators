@@ -25,3 +25,4 @@ on its own.
 | [wyckoff-plus](wyckoff-plus) | Wyckoff+ | z1.0 |
 | [htc-model-plus](htc-model-plus) | HTC Model+ | z1.0 |
 | [auction-balance-model-plus](auction-balance-model-plus) | Auction Balance Model+ | z1.0 |
+| [sdrange-plus](sdrange-plus) | SDRange+ | z1.0 |
