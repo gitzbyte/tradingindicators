@@ -34,3 +34,4 @@ on its own.
 | [patty-swing-plus](patty-swing-plus) | PattySwing+ | z1.0 |
 | [orb-ultimate](orb-ultimate) | ORB Ultimate+ | z1.0 |
 | [salman-nm-plus](salman-nm-plus) | SalmanNM+ | z1.0 |
+| [pj-trades-model](pj-trades-model) | PJ Trades Model | z1.0 |
