@@ -37,7 +37,7 @@ on its own.
 | [pj-trades-model](pj-trades-model) | PJ Trades Model | z1.1 |
 | [htf-power-of-three](htf-power-of-three) | HTF Power of Three | z1.1 |
 | [obx](obx) | OBX | z1.1 |
-| [true-fvg-plus](true-fvg-plus) | True FVG+ | z1.0 |
+| [true-fvg-plus](true-fvg-plus) | True FVG+ | z1.1 |
 | [tzonein-plus](tzonein-plus) | TZoneIN+ | z1.0 |
 | [session-manipulation-map](session-manipulation-map) | Session Manipulation Map+ | z1.1 |
 | [fvgc-signals](fvgc-signals) | FVGC Signals R+ | z1.1 |
