@@ -44,3 +44,4 @@ on its own.
 | [vshapes-plus](vshapes-plus) | VShapeS+ | z1.0 |
 | [iv-walls-plus](iv-walls-plus) | IV Walls+ | z1.0 |
 | [cvd-divergence-plus](cvd-divergence-plus) | CVD Divergence+ | z1.0 |
+| [lrlr-plus](lrlr-plus) | LRLR+ | z1.0 |
