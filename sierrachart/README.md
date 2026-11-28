@@ -26,7 +26,7 @@ on its own.
 | [htc-model-plus](htc-model-plus) | HTC Model+ | z1.0 |
 | [auction-balance-model-plus](auction-balance-model-plus) | Auction Balance Model+ | z1.1 |
 | [sdrange-plus](sdrange-plus) | SDRange+ | z1.0 |
-| [dol-map-plus](dol-map-plus) | DOL Map+ | z1.0 |
+| [dol-map-plus](dol-map-plus) | DOL Map+ | z1.1 |
 | [amd-range](amd-range) | AMD Range Model+ | z1.1 |
 | [tracked-po3](tracked-po3) | Tracked PO3 | z1.0 |
 | [quarter-sequence-stacks-plus](quarter-sequence-stacks-plus) | Quarter Sequence Stacks+ | z1.0 |
