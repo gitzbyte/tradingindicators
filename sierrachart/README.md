@@ -19,7 +19,7 @@ on its own.
 | [delivered-ifvg-plus](delivered-ifvg-plus) | Delivered iFVG+ | z1.1 |
 | [2022-model-pro](2022-model-pro) | 2022 Model Pro+ | z1.1 |
 | [ohlc-stat-map](ohlc-stat-map) | OHLC Stat Map | z1.1 |
-| [po3-plus](po3-plus) | PO3+ | z1.0 |
+| [po3-plus](po3-plus) | PO3+ | z1.1 |
 | [forever-model-plus](forever-model-plus) | Forever Model+ | z1.1 |
 | [yellow-box-range](yellow-box-range) | Yellow Box Range | z1.0 |
 | [wyckoff-plus](wyckoff-plus) | Wyckoff+ | z1.0 |
