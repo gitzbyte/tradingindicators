@@ -36,7 +36,7 @@ on its own.
 | [salman-nm-plus](salman-nm-plus) | SalmanNM+ | z1.0 |
 | [pj-trades-model](pj-trades-model) | PJ Trades Model | z1.0 |
 | [htf-power-of-three](htf-power-of-three) | HTF Power of Three | z1.1 |
-| [obx](obx) | OBX | z1.0 |
+| [obx](obx) | OBX | z1.1 |
 | [true-fvg-plus](true-fvg-plus) | True FVG+ | z1.0 |
 | [tzonein-plus](tzonein-plus) | TZoneIN+ | z1.0 |
 | [session-manipulation-map](session-manipulation-map) | Session Manipulation Map+ | z1.0 |
