@@ -46,3 +46,4 @@ on its own.
 | [cvd-divergence-plus](cvd-divergence-plus) | CVD Divergence+ | z1.0 |
 | [lrlr-plus](lrlr-plus) | LRLR+ | z1.0 |
 | [ict-unicorn-model](ict-unicorn-model) | ICT Unicorn Model+ | z1.0 |
+| [eqhl](eqhl) | EQHL+ | z1.0 |
