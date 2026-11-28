@@ -41,3 +41,4 @@ on its own.
 | [tzonein-plus](tzonein-plus) | TZoneIN+ | z1.1 |
 | [session-manipulation-map](session-manipulation-map) | Session Manipulation Map+ | z1.1 |
 | [fvgc-signals](fvgc-signals) | FVGC Signals R+ | z1.1 |
+| [vshapes-plus](vshapes-plus) | VShapeS+ | z1.0 |
