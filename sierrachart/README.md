@@ -38,3 +38,4 @@ on its own.
 | [htf-power-of-three](htf-power-of-three) | HTF Power of Three | z1.0 |
 | [obx](obx) | OBX | z1.0 |
 | [true-fvg-plus](true-fvg-plus) | True FVG+ | z1.0 |
+| [tzonein-plus](tzonein-plus) | TZoneIN+ | z1.0 |
