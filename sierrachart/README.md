@@ -22,7 +22,7 @@ on its own.
 | [po3-plus](po3-plus) | PO3+ | z1.1 |
 | [forever-model-plus](forever-model-plus) | Forever Model+ | z1.1 |
 | [yellow-box-range](yellow-box-range) | Yellow Box Range | z1.0 |
-| [wyckoff-plus](wyckoff-plus) | Wyckoff+ | z1.0 |
+| [wyckoff-plus](wyckoff-plus) | Wyckoff+ | z1.1 |
 | [htc-model-plus](htc-model-plus) | HTC Model+ | z1.1 |
 | [auction-balance-model-plus](auction-balance-model-plus) | Auction Balance Model+ | z1.1 |
 | [sdrange-plus](sdrange-plus) | SDRange+ | z1.1 |
