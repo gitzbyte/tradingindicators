@@ -1,0 +1,16 @@
+# Sierra Chart ACSIL ports
+
+Each folder holds standalone Sierra Chart ACSIL studies ported from the matching
+indicator in [`/pinescript`](../pinescript). Every `.cpp` file is self-contained
+(its own `SCDLLName`, no shared headers) so it can go to the remote build server
+on its own.
+
+- `z1.0` is the first port and stays as published.
+- Later improvements are added as new files (`_z1.1.cpp`, `_z1.2.cpp`, ...);
+  earlier versions are never edited.
+- The header comment of each file credits the original author, records the
+  changelog and lists every place where the port differs from the Pine version.
+
+| Folder | Study | Latest |
+|---|---|---|
+| [lit-framework](lit-framework) | LIT Framework | z1.0 |
