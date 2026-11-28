@@ -48,3 +48,4 @@ on its own.
 | [ict-unicorn-model](ict-unicorn-model) | ICT Unicorn Model+ | z1.0 |
 | [eqhl](eqhl) | EQHL+ | z1.0 |
 | [developed-volume-profile-plus](developed-volume-profile-plus) | Developed Volume Profile Plus | z1.0 |
+| [ssmt](ssmt) | SSMT+ | z1.0 |
