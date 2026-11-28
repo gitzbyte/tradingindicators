@@ -16,3 +16,4 @@ on its own.
 | [lit-framework](lit-framework) | LIT Framework | z1.0 |
 | [ict-setup-builder](ict-setup-builder) | ICT Setup Builder | z1.0 |
 | [nasdaqale-model-plus](nasdaqale-model-plus) | NasdaqAle Model+ | z1.0 |
+| [delivered-ifvg-plus](delivered-ifvg-plus) | Delivered iFVG+ | z1.0 |
