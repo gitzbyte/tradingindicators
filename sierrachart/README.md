@@ -39,5 +39,5 @@ on its own.
 | [obx](obx) | OBX | z1.1 |
 | [true-fvg-plus](true-fvg-plus) | True FVG+ | z1.0 |
 | [tzonein-plus](tzonein-plus) | TZoneIN+ | z1.0 |
-| [session-manipulation-map](session-manipulation-map) | Session Manipulation Map+ | z1.0 |
+| [session-manipulation-map](session-manipulation-map) | Session Manipulation Map+ | z1.1 |
 | [fvgc-signals](fvgc-signals) | FVGC Signals R+ | z1.1 |
