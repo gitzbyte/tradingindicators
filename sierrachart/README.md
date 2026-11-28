@@ -35,3 +35,4 @@ on its own.
 | [orb-ultimate](orb-ultimate) | ORB Ultimate+ | z1.0 |
 | [salman-nm-plus](salman-nm-plus) | SalmanNM+ | z1.0 |
 | [pj-trades-model](pj-trades-model) | PJ Trades Model | z1.0 |
+| [htf-power-of-three](htf-power-of-three) | HTF Power of Three | z1.0 |
