@@ -37,3 +37,4 @@ on its own.
 | [pj-trades-model](pj-trades-model) | PJ Trades Model | z1.0 |
 | [htf-power-of-three](htf-power-of-three) | HTF Power of Three | z1.0 |
 | [obx](obx) | OBX | z1.0 |
+| [true-fvg-plus](true-fvg-plus) | True FVG+ | z1.0 |
