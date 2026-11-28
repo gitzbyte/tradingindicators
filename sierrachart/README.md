@@ -51,3 +51,4 @@ on its own.
 | [ssmt](ssmt) | SSMT+ | z1.0 |
 | [hidden-ob](hidden-ob) | Hidden OB+ | z1.0 |
 | [swift-algo-x](swift-algo-x) | Swift Algo X | z1.0 |
+| [smt](smt) | SMT+ | z1.0 |
